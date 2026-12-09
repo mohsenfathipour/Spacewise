@@ -208,7 +208,7 @@ Build a signed release and a DMG in `dist/`:
 ./scripts/release.sh
 ```
 
-The script signs with a local self-signed "Spacewise Local Signing" certificate if one is set up in `~/.spacewise-signing/`, so macOS keeps Full Disk Access across your own rebuilds; otherwise it signs ad hoc.
+The script signs with a local self-signed "Spacewise Local Signing" certificate if one is set up in `~/.spacewise-signing/`, so macOS keeps Full Disk Access across your own rebuilds; otherwise it signs ad hoc. It also writes `dist/release-notes.md` from [`docs/release-notes-template.md`](docs/release-notes-template.md), with the version and checksum filled in, and updates the Homebrew cask if [`homebrew-tap`](https://github.com/mohsenfathipour/homebrew-tap) is checked out next to this repo.
 
 Build a standalone `.app` (needs about 2 GB free for the release build):
 

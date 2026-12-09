@@ -36,6 +36,13 @@ rm -rf "$STAGE"
 SHA=$(shasum -a 256 "$DMG" | cut -d' ' -f1)
 echo "$SHA  $DMG"
 
+# Release notes from the template, with version and checksum filled in.
+NOTES=dist/release-notes.md
+sed -e "s/{{VERSION}}/$VERSION/g" -e "s/{{SHA256}}/$SHA/g" docs/release-notes-template.md > "$NOTES"
+echo "Wrote $NOTES. Fill in \"What's new\", then publish:"
+echo "  git tag v$VERSION && git push origin main v$VERSION"
+echo "  gh release create v$VERSION $DMG --verify-tag --title \"Spacewise $VERSION\" --notes-file $NOTES"
+
 # Keep the Homebrew cask in step if the tap is checked out next to this repo.
 CASK="${SPACEWISE_TAP_DIR:-../homebrew-tap}/Casks/spacewise.rb"
 if [ -f "$CASK" ]; then
