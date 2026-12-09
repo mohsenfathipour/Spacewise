@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Spacewise</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="titlebar" data-tauri-drag-region>
+    <span class="app-name" data-tauri-drag-region>Spacewise</span>
+    <button class="icon-btn" id="settings-btn" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4.5h7M13 4.5h1M2 11.5h1M7 11.5h7"/><circle cx="11" cy="4.5" r="1.8"/><circle cx="5" cy="11.5" r="1.8"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-main">
+        <div class="free"><span id="free-num">–</span><span class="free-label">free</span></div>
+        <div class="sub" id="disk-sub">&nbsp;</div>
+        <div class="segbar" id="bar" role="img" aria-label="Disk usage"></div>
+        <div class="legend" id="legend"></div>
+      </div>
+      <div class="hero-side">
+        <div id="scan-idle">
+          <button class="btn primary" id="scan-btn">Scan</button>
+          <div class="meta" id="scan-meta">Not scanned yet</div>
+        </div>
+        <div id="scan-busy" hidden>
+          <div class="meta" id="scan-progress">Starting…</div>
+          <button class="btn ghost small" id="cancel-btn">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="banner" id="trash-banner" hidden>
+      <span id="trash-banner-text"></span>
+      <button class="btn small" id="empty-trash-btn">Empty Trash</button>
+    </div>
+
+    <section class="scanview" id="scanview" hidden aria-live="polite">
+      <div class="scan-stage">
+        <div class="radar" id="radar">
+          <div class="radar-rings"></div>
+          <div class="sweep"></div>
+          <div class="blips" id="blips"></div>
+          <div class="radar-center">
+            <div class="radar-num" id="sv-bytes">0 B</div>
+            <div class="radar-sub" id="sv-files">Starting…</div>
+          </div>
+        </div>
+        <div class="race">
+          <div class="race-title">Biggest folders so far</div>
+          <div class="race-list" id="sv-race"></div>
+        </div>
+      </div>
+      <div class="ticker"><span class="ticker-dot"></span><span class="tpath"><bdi id="sv-path"></bdi></span></div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="suggestions">Suggestions <span class="count" id="count-suggestions"></span></button>
+      <button class="tab" data-tab="growth">Growth <span class="count" id="count-growth"></span></button>
+      <button class="tab" data-tab="large">Large files <span class="count" id="count-large"></span></button>
+      <button class="tab" data-tab="apps">Apps <span class="count" id="count-apps"></span></button>
+      <button class="tab" data-tab="folders">Folders</button>
+      <button class="tab" data-tab="dups">Duplicates <span class="count" id="count-dups"></span></button>
+      <div class="tab-tools">
+        <input type="search" id="filter" placeholder="Filter" spellcheck="false" />
+      </div>
+    </nav>
+
+    <section class="view" id="view-suggestions"></section>
+    <section class="view" id="view-growth" hidden></section>
+    <section class="view" id="view-large" hidden></section>
+    <section class="view" id="view-apps" hidden></section>
+    <section class="view" id="view-folders" hidden></section>
+    <section class="view" id="view-dups" hidden></section>
+
+    <div class="empty" id="empty" hidden>
+      <div class="empty-title">See what's taking your space</div>
+      <div class="empty-sub">Scans your home folder. Nothing is changed until you approve it.</div>
+      <button class="btn primary" id="empty-scan-btn">Scan now</button>
+    </div>
+  </main>
+
+  <footer class="actionbar" id="actionbar" hidden>
+    <div class="sel"><b id="sel-count">0</b> selected · <b id="sel-size">0</b></div>
+    <label class="perm" id="perm-wrap" title="Only for caches and build output that are rebuilt automatically">
+      <input type="checkbox" id="perm" /> Delete permanently
+    </label>
+    <button class="btn ghost" id="clear-sel">Clear</button>
+    <button class="btn primary" id="clean-btn">Clean up</button>
+  </footer>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2 id="confirm-title">Clean up?</h2>
+      <ul id="confirm-list"></ul>
+      <p class="note" id="confirm-note"></p>
+      <div class="dialog-actions">
+        <button class="btn ghost" value="cancel">Cancel</button>
+        <button class="btn primary" value="ok" id="confirm-ok">Clean up</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="uninstall">
+    <form method="dialog">
+      <div class="un-head"><img id="un-icon" alt="" /><div><h2 id="un-title">Uninstall</h2><div class="note" id="un-sub"></div></div></div>
+      <div class="un-list" id="un-list"></div>
+      <p class="note" id="un-note"></p>
+      <div class="dialog-actions">
+        <button class="btn ghost" value="cancel">Cancel</button>
+        <button class="btn primary" value="ok" id="un-ok">Move to Trash</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings">
+    <form method="dialog" id="settings-form">
+      <h2>Settings</h2>
+      <label class="field"><span>Warn me when free space is below</span><span><input type="number" min="1" step="1" name="thresholdGb" /> GB</span></label>
+      <label class="field"><span>Build output counts as stale after</span><span><input type="number" min="1" name="staleDays" /> days</span></label>
+      <label class="field"><span>Show files larger than</span><span><input type="number" min="10" step="10" name="largeFileMb" /> MB</span></label>
+      <label class="field"><span>Suggest Dropbox files untouched for</span><span><input type="number" min="1" name="dropboxDays" /> days</span></label>
+      <label class="field"><span>Ignore duplicates smaller than</span><span><input type="number" min="1" name="dupMinMb" /> MB</span></label>
+      <label class="check"><input type="checkbox" name="dupIncludeRepos" /> Look for duplicates inside code repositories too</label>
+      <label class="check"><input type="checkbox" name="autoScanDaily" /> Scan once a day in the background (for Growth)</label>
+      <label class="check"><input type="checkbox" name="notify" /> Notify me when space is low</label>
+      <label class="check"><input type="checkbox" name="launchAtLogin" /> Open at login (menu bar only)</label>
+      <div class="fda">
+        Some folders (Mail, Safari, other apps' data) can only be measured with Full Disk Access.
+        <button type="button" class="btn small" id="fda-btn">Open Privacy settings</button>
+      </div>
+      <div class="dialog-actions">
+        <button class="btn ghost" value="cancel">Cancel</button>
+        <button class="btn primary" value="ok">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" hidden></div>
+  <div class="tip" id="tip" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
