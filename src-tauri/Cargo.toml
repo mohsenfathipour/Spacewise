@@ -2,6 +2,7 @@
 name = "spacewise"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Menu bar storage manager for macOS"
 
 [lib]

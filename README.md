@@ -4,7 +4,19 @@ A macOS menu bar app (Rust + Tauri 2) that shows free space at a glance, finds l
 
 See [FEATURES.md](FEATURES.md) for the feature list and roadmap.
 
-## Run
+## Install
+
+Download `Spacewise_<version>_aarch64.dmg` from [Releases](https://github.com/mohsenfathipour/Spacewise/releases), open it and drag Spacewise to Applications. Requires an Apple Silicon Mac with macOS 12 or later.
+
+The build is not notarized yet, so macOS blocks the first launch. Either open System Settings → Privacy & Security and click **Open Anyway**, or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Spacewise.app
+```
+
+Then give Spacewise Full Disk Access (see [Permissions](#permissions)) so it can measure everything.
+
+## Run from source
 
 ```sh
 npm install                 # Tauri CLI only
@@ -55,3 +67,7 @@ Dropbox runs in legacy mode here, and there is no supported way for another app 
 ## Permissions
 
 Some folders (Mail, Safari, other apps' containers) can only be measured with **Full Disk Access**. Settings has a button that opens the right Privacy pane.
+
+## License
+
+[MIT](LICENSE)
