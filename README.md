@@ -120,7 +120,7 @@ Also included: a **large files** list, **Dropbox** files you can make online-onl
    ```sh
    xattr -dr com.apple.quarantine /Applications/Spacewise.app
    ```
-3. Give Spacewise **Full Disk Access** (System Settings → Privacy & Security → Full Disk Access) so it can measure Mail, Safari and app containers. Settings in the app has a button that opens the right pane. Because builds aren't signed with a Developer ID yet, macOS forgets this permission after each update: if Spacewise shows a yellow "can't see everything" banner, turn it off and on again in that list.
+3. Give Spacewise **Full Disk Access** (System Settings → Privacy & Security → Full Disk Access) so it can measure Mail, Safari and app containers. Settings in the app has a button that opens the right pane. Builds aren't notarized with an Apple Developer ID yet. Since 0.1.2 every release is signed with the same certificate, so macOS keeps this permission across updates; if Spacewise ever shows a yellow "can't see everything" banner, turn it off and on again in that list.
 
 Requires an Apple Silicon Mac with macOS 12 Monterey or later.
 
@@ -191,6 +191,14 @@ npm run dev                 # dev build with the window open
 # or, without the CLI:
 cd src-tauri && cargo build && ./target/debug/spacewise
 ```
+
+Build a signed release and a DMG in `dist/`:
+
+```sh
+./scripts/release.sh
+```
+
+The script signs with a local self-signed "Spacewise Local Signing" certificate if one is set up in `~/.spacewise-signing/`, so macOS keeps Full Disk Access across your own rebuilds; otherwise it signs ad hoc.
 
 Build a standalone `.app` (needs about 2 GB free for the release build):
 

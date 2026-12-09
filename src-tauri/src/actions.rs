@@ -1,11 +1,11 @@
 //! Everything that changes the disk goes through here, behind `check_path`.
 
-use crate::model::ActionReport;
+use crate::model::{ActionReport, TrashProgress};
 use crate::rules::{PROTECTED_ROOTS, PROTECTED_TREES};
 use crate::util::run;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Refuse anything outside $HOME, relative/`..` paths, symlinks, protected roots and trees.
 pub fn check_path(home: &Path, p: &str) -> Result<PathBuf, String> {
@@ -158,25 +158,89 @@ pub fn delete(home: &Path, paths: &[String]) -> ActionReport {
     r
 }
 
-pub fn empty_trash(home: &Path) -> ActionReport {
+/// Empties ~/.Trash, reporting progress at most every 100 ms. Measures first so the caller
+/// can show a real percentage; deleting is what takes the time on a big Trash.
+pub fn empty_trash(home: &Path, report: &dyn Fn(&TrashProgress)) -> ActionReport {
     let mut r = ActionReport::default();
     let trash = home.join(".Trash");
-    match std::fs::read_dir(&trash) {
-        Err(e) => r.failed.push((trash.display().to_string(), friendly(e.to_string()))),
-        Ok(rd) => {
-            for e in rd.flatten() {
-                let p = e.path();
-                let bytes = size_of(&p);
-                let res = if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
-                match res {
-                    Ok(()) => r.freed_bytes += bytes,
-                    Err(err) => r.failed.push((p.display().to_string(), friendly(err.to_string()))),
-                }
-            }
-            r.done.push(trash.display().to_string());
+    let entries: Vec<PathBuf> = match std::fs::read_dir(&trash) {
+        Err(e) => {
+            r.failed.push((trash.display().to_string(), friendly(e.to_string())));
+            return r;
+        }
+        Ok(rd) => rd.flatten().map(|e| e.path()).collect(),
+    };
+    let mut st = TrashState { p: TrashProgress { measuring: true, ..Default::default() }, last: Instant::now(), report };
+    report(&st.p);
+    for e in &entries {
+        measure(e, &mut st);
+    }
+    st.p.measuring = false;
+    report(&st.p);
+    for e in &entries {
+        remove_counted(e, &mut st, &mut r.failed);
+    }
+    report(&st.p);
+    r.freed_bytes = st.p.bytes;
+    // Keep the report short: one line per top-level item that kept something.
+    let mut seen = std::collections::HashSet::new();
+    r.failed.retain(|(p, _)| {
+        let top = Path::new(p).strip_prefix(&trash).ok().and_then(|x| x.components().next()).map(|c| c.as_os_str().to_owned());
+        seen.insert(top)
+    });
+    r.done.push(trash.display().to_string());
+    r
+}
+
+struct TrashState<'a> {
+    p: TrashProgress,
+    last: Instant,
+    report: &'a dyn Fn(&TrashProgress),
+}
+
+impl TrashState<'_> {
+    fn tick(&mut self) {
+        if self.last.elapsed() >= Duration::from_millis(100) {
+            self.last = Instant::now();
+            (self.report)(&self.p);
         }
     }
-    r
+}
+
+fn measure(p: &Path, st: &mut TrashState) {
+    let Ok(md) = std::fs::symlink_metadata(p) else { return };
+    st.p.total_files += 1;
+    st.p.total_bytes += md.blocks() * 512;
+    if md.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(p) {
+            for e in rd.flatten() {
+                measure(&e.path(), st);
+            }
+        }
+    }
+    st.tick();
+}
+
+fn remove_counted(p: &Path, st: &mut TrashState, failed: &mut Vec<(String, String)>) {
+    let Ok(md) = std::fs::symlink_metadata(p) else { return };
+    if md.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(p) {
+            for e in rd.flatten() {
+                remove_counted(&e.path(), st, failed);
+            }
+        }
+    }
+    let res = if md.is_dir() { std::fs::remove_dir(p) } else { std::fs::remove_file(p) };
+    match res {
+        Ok(()) => {
+            st.p.files += 1;
+            st.p.bytes += md.blocks() * 512;
+        }
+        // A folder that kept a protected child fails too; only report the child.
+        Err(e) if md.is_dir() && e.raw_os_error() == Some(libc::ENOTEMPTY) => {}
+        Err(e) => failed.push((p.display().to_string(), friendly(e.to_string()))),
+    }
+    st.tick();
 }
 
 pub fn run_docker(id: &str) -> ActionReport {
@@ -332,6 +396,27 @@ mod tests {
         let home = crate::settings::home();
         assert!(contents_only(&home, &home.join("Library/Logs")));
         assert!(!contents_only(&home, &home.join("Library/Logs/JetBrains")));
+    }
+
+    #[test]
+    fn empties_with_progress() {
+        let d = std::env::temp_dir().join(format!("spacewise-trash-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("folder/sub")).unwrap();
+        std::fs::write(d.join("a.bin"), vec![1u8; 10_000]).unwrap();
+        std::fs::write(d.join("folder/sub/b.bin"), vec![1u8; 20_000]).unwrap();
+        let events = std::cell::RefCell::new(0);
+        let report = |_: &TrashProgress| *events.borrow_mut() += 1;
+        let mut st = TrashState { p: TrashProgress::default(), last: Instant::now(), report: &report };
+        let entries: Vec<PathBuf> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.path()).collect();
+        for e in &entries { measure(e, &mut st); }
+        assert_eq!(st.p.total_files, 4);
+        let mut failed = vec![];
+        for e in &entries { remove_counted(e, &mut st, &mut failed); }
+        assert!(failed.is_empty());
+        assert_eq!(st.p.files, 4);
+        assert_eq!(st.p.bytes, st.p.total_bytes);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        std::fs::remove_dir(&d).unwrap();
     }
 
     #[test]

@@ -41,6 +41,7 @@ const state = {
   filter: '',
   scanning: false,
   trashed: 0,
+  trashProgress: null,
 };
 
 // ---------- formatting ----------
@@ -479,8 +480,36 @@ function renderActionBar() {
 }
 
 function renderTrashBanner() {
+  if (state.trashProgress) return showTrashProgress(state.trashProgress);
   $('#trash-banner').hidden = state.trashed <= 0;
+  $('#trash-banner').classList.remove('busy');
   $('#trash-banner-text').textContent = `${fmt(state.trashed)} moved to the Trash this session. Empty it to get the space back.`;
+  const b = $('#empty-trash-btn');
+  b.disabled = false;
+  b.textContent = 'Empty Trash';
+}
+
+// Live progress while the Trash is emptied, from the button or from a clean-up that includes it.
+function showTrashProgress(p) {
+  const banner = $('#trash-banner');
+  banner.hidden = false;
+  banner.classList.add('busy');
+  const b = $('#empty-trash-btn');
+  if (!b.disabled) {
+    b.disabled = true;
+    b.innerHTML = '<span class="spinner" aria-hidden="true"></span>Emptying…';
+  }
+  const pct = p.totalBytes ? Math.min(100, Math.round((p.bytes / p.totalBytes) * 100)) : 0;
+  $('#trash-banner-text').innerHTML = p.measuring
+    ? `<span>Measuring the Trash… <b>${fmtCount(p.totalFiles)}</b> items · <b>${fmt(p.totalBytes)}</b></span><div class="tbar indeterminate"><div></div></div>`
+    : `<span>Emptying the Trash… <b>${pct}%</b> · ${fmt(p.bytes)} of ${fmt(p.totalBytes)} · ${fmtCount(p.files)} of ${fmtCount(p.totalFiles)} items</span><div class="tbar"><div style="width:${pct}%"></div></div>`;
+}
+
+function trashFinished(r) {
+  state.trashProgress = null;
+  state.trashed = 0;
+  if (state.scan) state.scan.suggestions = state.scan.suggestions.filter((s) => s.action !== 'empty-trash');
+  return r;
 }
 
 function plan() {
@@ -534,8 +563,13 @@ async function cleanUp() {
       reports.push(r);
     }
     if (p.empty) {
-      reports.push(await invoke('empty_trash'));
-      state.trashed = 0;
+      state.trashProgress = { measuring: true, files: 0, totalFiles: 0, bytes: 0, totalBytes: 0 };
+      showTrashProgress(state.trashProgress);
+      try {
+        reports.push(trashFinished(await invoke('empty_trash')));
+      } finally {
+        state.trashProgress = null;
+      }
     }
   } catch (e) {
     toast(String(e), true);
@@ -572,12 +606,21 @@ function ask(title, lines, note, danger) {
 }
 
 async function emptyTrash() {
+  if (state.trashProgress) return;
   if (!(await ask('Empty the Trash?', [['Everything in the Trash', null]], 'This cannot be undone.', true))) return;
-  const r = await invoke('empty_trash');
-  state.trashed = 0;
+  state.trashProgress = { measuring: true, files: 0, totalFiles: 0, bytes: 0, totalBytes: 0 };
+  showTrashProgress(state.trashProgress);
+  let r;
+  try {
+    r = trashFinished(await invoke('empty_trash'));
+  } catch (e) {
+    state.trashProgress = null;
+    renderTrashBanner();
+    return toast(`Couldn't empty the Trash: ${e}`, true);
+  }
   state.disk = await invoke('disk');
   render();
-  if (r.failed.length) toast(`Some items could not be removed: ${r.failed[0][1]}`, true);
+  if (r.failed.length) toast(`Freed ${fmt(r.freedBytes)}. ${r.failed.length} item${r.failed.length > 1 ? 's' : ''} stayed: ${r.failed[0][1]}`, true);
   else toast(`Trash emptied · ${fmt(r.freedBytes)} freed.`);
 }
 
@@ -705,11 +748,21 @@ document.addEventListener('keydown', (e) => {
 });
 
 // The banner reflects the permission right now; a scan made before it was granted is redone in full.
+function renderAccessStatus() {
+  const ok = state.fullDiskAccess;
+  $('#fda-status').innerHTML = ok
+    ? '<span class="ok">✓ Full Disk Access is on.</span> Spacewise can measure the Trash, Mail and app data.'
+    : "Full Disk Access is off. Some folders (the Trash, Mail, Safari, other apps' data) can't be measured.";
+  $('#fda-btn').textContent = ok ? 'Privacy settings' : 'Turn on';
+}
+
 async function checkAccess() {
   try {
     const ok = await invoke('full_disk_access');
-    const was = !$('#fda').hidden;
-    $('#fda').hidden = ok;
+    const was = !$('#fda-banner').hidden;
+    $('#fda-banner').hidden = ok;
+    state.fullDiskAccess = ok;
+    renderAccessStatus();
     if (ok && was) toast('Full Disk Access is on. Rescan to include the Trash and app data.');
   } catch { /* older backend */ }
 }
@@ -734,6 +787,7 @@ $('#settings-btn').onclick = () => {
     else input.value = v;
   }
   $('#settings').returnValue = '';
+  checkAccess();
   $('#settings').showModal();
 };
 $('#settings').addEventListener('close', async () => {
@@ -1154,10 +1208,16 @@ addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setT
   });
   checkAccess();
   window.addEventListener('focus', checkAccess);
-  $('#fda-btn').onclick = () => {
+  $('#fda-banner-btn').onclick = () => {
     invoke('open_full_disk_access');
     toast('Turn on Spacewise in the list, then come back. The next scan reads everything again.');
   };
+
+  await listen('trash-progress', (e) => {
+    if (!state.trashProgress) return; // a late event after the command returned
+    state.trashProgress = e.payload;
+    showTrashProgress(e.payload);
+  });
 
   await listen('scan-cancelled', () => { setScanning(false); toast('Scan cancelled.'); });
 

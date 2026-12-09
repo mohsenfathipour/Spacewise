@@ -132,6 +132,17 @@ pub struct TopProgress {
     pub bytes: u64,
 }
 
+/// Emitted while the Trash is emptied. `measuring` is true during the first pass that sizes it.
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashProgress {
+    pub measuring: bool,
+    pub files: u64,
+    pub total_files: u64,
+    pub bytes: u64,
+    pub total_bytes: u64,
+}
+
 #[derive(Serialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionReport {

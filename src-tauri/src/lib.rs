@@ -135,7 +135,8 @@ async fn run_command(app: AppHandle, id: String) -> Result<ActionReport, String>
 #[tauri::command]
 async fn empty_trash(app: AppHandle) -> Result<ActionReport, String> {
     let s = shared(&app);
-    let r = blocking(move || actions::empty_trash(&s.home)).await?;
+    let a = app.clone();
+    let r = blocking(move || actions::empty_trash(&s.home, &|p| { let _ = a.emit("trash-progress", p); })).await?;
     after_action(&app, &r);
     Ok(r)
 }

@@ -58,9 +58,9 @@
       <div class="ticker"><span class="ticker-dot"></span><span class="tpath"><bdi id="sv-path"></bdi></span></div>
     </section>
 
-    <div class="fda" id="fda" hidden>
+    <div class="fda-banner" id="fda-banner" hidden>
       <div><b>Spacewise can't see everything.</b> Without Full Disk Access, macOS hides your Trash, Mail and some app data, so sizes come out too low and the Trash isn't suggested.</div>
-      <button class="btn small" id="fda-btn">Open Settings</button>
+      <button class="btn small" id="fda-banner-btn">Open Settings</button>
     </div>
 
     <nav class="tabs" role="tablist">
@@ -135,7 +135,7 @@
       <label class="check"><input type="checkbox" name="notify" /> Notify me when space is low</label>
       <label class="check"><input type="checkbox" name="launchAtLogin" /> Open at login (menu bar only)</label>
       <div class="fda">
-        Some folders (Mail, Safari, other apps' data) can only be measured with Full Disk Access.
+        <span id="fda-status">Some folders (Mail, Safari, other apps' data) can only be measured with Full Disk Access.</span>
         <button type="button" class="btn small" id="fda-btn">Open Privacy settings</button>
       </div>
       <div class="dialog-actions">
