@@ -146,7 +146,7 @@ On Windows, removed files go to the Recycle Bin, the Apps tab lists installed pr
 
 From the [latest release](https://github.com/mohsenfathipour/Spacewise/releases/latest):
 
-- Debian, Ubuntu: `sudo apt install ./spacewise_<version>_amd64.deb`
+- Debian, Ubuntu: `sudo apt install ./Spacewise_<version>_amd64.deb`
 - Fedora, openSUSE: `sudo dnf install ./Spacewise-<version>-1.x86_64.rpm`
 - Anything else: `chmod +x Spacewise_<version>_amd64.AppImage` and run it.
 

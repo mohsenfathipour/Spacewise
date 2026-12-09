@@ -32,7 +32,7 @@ Download `Spacewise_{{VERSION}}_x64-setup.exe` (or the `.msi`) below and run it.
 
 ### Linux (beta)
 
-- Debian, Ubuntu: `sudo apt install ./spacewise_{{VERSION}}_amd64.deb`
+- Debian, Ubuntu: `sudo apt install ./Spacewise_{{VERSION}}_amd64.deb`
 - Fedora, openSUSE: `sudo dnf install ./Spacewise-{{VERSION}}-1.x86_64.rpm`
 - Other distributions: `chmod +x Spacewise_{{VERSION}}_amd64.AppImage` and run it.
 
