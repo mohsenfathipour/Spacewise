@@ -3429,7 +3429,7 @@ dependencies = [
 
 [[package]]
 name = "spacewise"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "fsevent-sys",

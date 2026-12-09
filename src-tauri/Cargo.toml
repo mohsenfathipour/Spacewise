@@ -1,6 +1,6 @@
 [package]
 name = "spacewise"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "Tray storage manager that suggests what is safe to delete"
