@@ -89,6 +89,19 @@ pub fn size_of(p: &Path) -> u64 {
     n
 }
 
+/// (volume serial, file index) of a file, the same for every hard link to it.
+#[cfg(windows)]
+pub fn file_id(p: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    // access 0: enough to read metadata, works on files other programs hold open
+    let f = std::fs::OpenOptions::new().access_mode(0).open(p).ok()?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) };
+    (ok != 0).then(|| (info.dwVolumeSerialNumber as u64 + 1, (info.nFileIndexHigh as u64) << 32 | info.nFileIndexLow as u64))
+}
+
 /// `home` joined with a '/'-separated relative path, using the OS separator.
 pub fn under(home: &Path, rel: &str) -> PathBuf {
     let mut p = home.to_path_buf();

@@ -283,6 +283,15 @@ pub fn find(home: &Path, min_bytes: u64, include_repos: bool, c: &DupCounters, c
     let size_groups: Vec<Vec<Cand>> = by_size
         .into_values()
         .filter_map(|mut v| {
+            // Windows: the walk could not see file ids; read them now, only where sizes collide.
+            #[cfg(windows)]
+            if v.len() > 1 {
+                for c in v.iter_mut() {
+                    if let Some((dev, ino)) = crate::fsmeta::file_id(&c.path) {
+                        (c.dev, c.ino) = (dev, ino);
+                    }
+                }
+            }
             v.sort_by_key(|c| (c.dev, c.ino));
             v.dedup_by_key(|c| (c.dev, c.ino));
             (v.len() > 1).then_some(v)
