@@ -265,7 +265,7 @@ function renderSuggestions() {
     .map(([cat, list]) => ({ cat, list, total: list.reduce((a, s) => a + s.bytes, 0) }))
     .sort((a, b) => (a.cat === 'dropbox') - (b.cat === 'dropbox') || b.total - a.total);
 
-  const actionable = ordered.filter((g) => g.cat !== 'dropbox').sort((a, b) => b.total - a.total);
+  const actionable = ordered.filter((g) => g.cat !== 'dropbox' && g.total > 0).sort((a, b) => b.total - a.total);
   const max = Math.max(1, ...ordered.map((g) => g.total));
   const card = `<div class="card">
       <div class="card-head"><span class="card-title">Where the space can come from</span>
