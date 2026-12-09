@@ -15,7 +15,7 @@ Nothing is deleted without your approval.
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24c8db?style=flat-square&logo=tauri)](https://tauri.app)
 [![MIT license](https://img.shields.io/github/license/mohsenfathipour/Spacewise?style=flat-square)](LICENSE)
 
-[**Download for Mac**](https://github.com/mohsenfathipour/Spacewise/releases/latest) · [Features](#features) · [What it cleans](#what-it-cleans) · [Safety](#safety) · [FAQ](#faq)
+[**Download for Mac**](https://github.com/mohsenfathipour/Spacewise/releases/latest) · [Homebrew](#homebrew) · [Features](#features) · [What it cleans](#what-it-cleans) · [Safety](#safety) · [FAQ](#faq)
 
 <br>
 
@@ -114,6 +114,16 @@ Also included: a **large files** list, **Dropbox** files you can make online-onl
 | Apps | Unused apps and their leftover files | Reinstall |
 
 ## Install
+
+### Homebrew
+
+```sh
+brew install --cask mohsenfathipour/tap/spacewise
+```
+
+Update with `brew upgrade --cask spacewise`. Then follow steps 2 and 3 below.
+
+### Download
 
 1. Download **`Spacewise_<version>_aarch64.dmg`** from the [latest release](https://github.com/mohsenfathipour/Spacewise/releases/latest), open it and drag **Spacewise** to **Applications**.
 2. The build isn't notarized yet, so macOS blocks the first launch. Open **System Settings → Privacy & Security** and click **Open Anyway**, or run:
@@ -230,7 +240,7 @@ cd src-tauri && cargo run --release --example scan [out.json]
 
 ## Roadmap
 
-See [FEATURES.md](FEATURES.md). Next up: signed and notarized builds, a universal (Intel + Apple Silicon) binary, Homebrew cask, similar-image detection and cleanup rules.
+See [FEATURES.md](FEATURES.md). Next up: signed and notarized builds, a universal (Intel + Apple Silicon) binary, similar-image detection and cleanup rules.
 
 ## Contributing
 

@@ -33,4 +33,12 @@ DMG="dist/Spacewise_${VERSION}_aarch64.dmg"
 rm -f "$DMG"
 hdiutil create -volname Spacewise -srcfolder "$STAGE" -format UDZO "$DMG" >/dev/null
 rm -rf "$STAGE"
-shasum -a 256 "$DMG"
+SHA=$(shasum -a 256 "$DMG" | cut -d' ' -f1)
+echo "$SHA  $DMG"
+
+# Keep the Homebrew cask in step if the tap is checked out next to this repo.
+CASK="${SPACEWISE_TAP_DIR:-../homebrew-tap}/Casks/spacewise.rb"
+if [ -f "$CASK" ]; then
+  sed -i '' -e "s/^  version \".*\"/  version \"$VERSION\"/" -e "s/^  sha256 \".*\"/  sha256 \"$SHA\"/" "$CASK"
+  echo "Updated $CASK to $VERSION. Commit and push it after the GitHub release is published."
+fi
