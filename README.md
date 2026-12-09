@@ -120,7 +120,7 @@ Also included: a **large files** list, **Dropbox** files you can make online-onl
    ```sh
    xattr -dr com.apple.quarantine /Applications/Spacewise.app
    ```
-3. Give Spacewise **Full Disk Access** (System Settings → Privacy & Security → Full Disk Access) so it can measure Mail, Safari and app containers. Settings in the app has a button that opens the right pane.
+3. Give Spacewise **Full Disk Access** (System Settings → Privacy & Security → Full Disk Access) so it can measure Mail, Safari and app containers. Settings in the app has a button that opens the right pane. Because builds aren't signed with a Developer ID yet, macOS forgets this permission after each update: if Spacewise shows a yellow "can't see everything" banner, turn it off and on again in that list.
 
 Requires an Apple Silicon Mac with macOS 12 Monterey or later.
 

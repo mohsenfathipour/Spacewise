@@ -42,6 +42,49 @@ pub fn size_of(p: &Path) -> u64 {
     n
 }
 
+/// Folders macOS creates and guards with a "deny delete" ACL: removing them fails, but their
+/// contents can go. Suggestions for these empty the folder instead of removing it.
+pub const CONTENTS_ONLY: &[&str] = &["Library/Logs", "Library/Containers/com.apple.mail/Data/Library/Mail Downloads"];
+
+fn contents_only(home: &Path, path: &Path) -> bool {
+    path.strip_prefix(home).map_or(false, |rel| CONTENTS_ONLY.iter().any(|c| rel == Path::new(c)))
+}
+
+fn is_permission_error(e: &str) -> bool {
+    let e = e.to_lowercase();
+    e.contains("permission") || e.contains("not permitted") || e.contains("os error 1)") || e.contains("os error 13")
+}
+
+/// Remove everything inside `dir` with `remove`, keeping `dir`. A child that can't be removed is
+/// entered (two levels deep) so one protected subfolder doesn't stop the rest. Returns (removed, left).
+fn clear_contents(dir: &Path, depth: u32, remove: &dyn Fn(&Path) -> Result<(), String>) -> (usize, usize) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return (0, 1) };
+    let (mut ok, mut left) = (0, 0);
+    for e in rd.flatten() {
+        let p = e.path();
+        let is_dir = e.file_type().map_or(false, |t| t.is_dir());
+        match remove(&p) {
+            Ok(()) => ok += 1,
+            Err(_) if is_dir && depth < 2 => {
+                let (o, l) = clear_contents(&p, depth + 1, remove);
+                ok += o;
+                left += l.max(1);
+            }
+            Err(_) => left += 1,
+        }
+    }
+    (ok, left)
+}
+
+fn report_contents(r: &mut ActionReport, p: &str, ok: usize, left: usize) {
+    if ok > 0 || left == 0 {
+        r.done.push(p.to_string());
+    }
+    if left > 0 {
+        r.failed.push((p.to_string(), format!("emptied, but {left} item{} inside are in use or protected by macOS", if left == 1 { "" } else { "s" })));
+    }
+}
+
 pub fn trash(home: &Path, paths: &[String]) -> ActionReport {
     let mut r = ActionReport::default();
     #[cfg(target_os = "macos")]
@@ -53,16 +96,28 @@ pub fn trash(home: &Path, paths: &[String]) -> ActionReport {
     };
     #[cfg(not(target_os = "macos"))]
     let ctx = trash::TrashContext::default();
+    let remove = |p: &Path| ctx.delete(p).map_err(|e| e.to_string());
     for p in paths {
         match check_path(home, p) {
             Err(e) => r.failed.push((p.clone(), e)),
-            Ok(path) => {
-                // Moving to Trash frees nothing until the Trash is emptied, so freed_bytes stays 0.
-                match ctx.delete(&path) {
-                    Ok(()) => r.done.push(p.clone()),
-                    Err(e) => r.failed.push((p.clone(), friendly(e.to_string()))),
-                }
+            // Moving to Trash frees nothing until the Trash is emptied, so freed_bytes stays 0.
+            Ok(path) if contents_only(home, &path) => {
+                let (ok, left) = clear_contents(&path, 0, &remove);
+                report_contents(&mut r, p, ok, left);
             }
+            Ok(path) => match remove(&path) {
+                Ok(()) => r.done.push(p.clone()),
+                // The folder itself is guarded (ACL, owned by root), but what's inside may not be.
+                Err(e) if path.is_dir() && is_permission_error(&e) => {
+                    let (ok, left) = clear_contents(&path, 0, &remove);
+                    if ok == 0 {
+                        r.failed.push((p.clone(), friendly(e)));
+                    } else {
+                        report_contents(&mut r, p, ok, left);
+                    }
+                }
+                Err(e) => r.failed.push((p.clone(), friendly(e))),
+            },
         }
     }
     r
@@ -71,13 +126,22 @@ pub fn trash(home: &Path, paths: &[String]) -> ActionReport {
 /// Permanent delete. The caller has already checked that each path is a regenerable suggestion.
 pub fn delete(home: &Path, paths: &[String]) -> ActionReport {
     let mut r = ActionReport::default();
+    let remove = |p: &Path| {
+        let md = std::fs::symlink_metadata(p).map_err(|e| e.to_string())?;
+        if md.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }.map_err(|e| e.to_string())
+    };
     for p in paths {
         match check_path(home, p) {
             Err(e) => r.failed.push((p.clone(), e)),
             Ok(path) => {
                 let bytes = size_of(&path);
-                let res = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
-                match res {
+                if contents_only(home, &path) {
+                    let (ok, left) = clear_contents(&path, 0, &remove);
+                    r.freed_bytes += bytes.saturating_sub(size_of(&path));
+                    report_contents(&mut r, p, ok, left);
+                    continue;
+                }
+                match remove(&path) {
                     Ok(()) => {
                         r.freed_bytes += bytes;
                         r.done.push(p.clone());
@@ -85,7 +149,7 @@ pub fn delete(home: &Path, paths: &[String]) -> ActionReport {
                     Err(e) => {
                         // remove_dir_all stops at the first error; count what did go away.
                         r.freed_bytes += bytes.saturating_sub(size_of(&path));
-                        r.failed.push((p.clone(), friendly(e.to_string())));
+                        r.failed.push((p.clone(), friendly(e)));
                     }
                 }
             }
@@ -238,6 +302,8 @@ fn friendly(e: String) -> String {
         "macOS blocked access. Give Spacewise Full Disk Access in System Settings → Privacy & Security.".into()
     } else if e.contains("Permission denied") || e.contains("os error 13") {
         "permission denied (owned by another user or read-only)".into()
+    } else if e.contains("permission to access") || e.contains("couldn’t be moved") {
+        "macOS protects this item, so it can't be moved to the Trash".into()
     } else {
         e
     }
@@ -246,6 +312,27 @@ fn friendly(e: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clears_what_it_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("spacewise-clear-{}", std::process::id()));
+        let locked = d.join("locked");
+        std::fs::create_dir_all(locked.join("inner")).unwrap();
+        std::fs::write(d.join("a.log"), b"x").unwrap();
+        std::fs::write(locked.join("b.log"), b"x").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let remove = |p: &Path| if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }.map_err(|e| e.to_string());
+        let (ok, left) = clear_contents(&d, 0, &remove);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(d.exists() && !d.join("a.log").exists());
+        assert_eq!(ok, 1);
+        assert!(left >= 1);
+        std::fs::remove_dir_all(&d).unwrap();
+        let home = crate::settings::home();
+        assert!(contents_only(&home, &home.join("Library/Logs")));
+        assert!(!contents_only(&home, &home.join("Library/Logs/JetBrains")));
+    }
 
     #[test]
     fn guards() {

@@ -240,6 +240,10 @@ dialog li b { font-variant-numeric: tabular-nums; }
 .fda { color: var(--muted); font-size: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; gap: 12px; align-items: center; }
 .fda .btn { flex: none; }
 
+.fda { display: flex; align-items: center; gap: 16px; margin: 0 0 14px; padding: 12px 16px; border-radius: 10px; background: color-mix(in srgb, var(--review) 14%, transparent); border: 1px solid color-mix(in srgb, var(--review) 40%, transparent); font-size: 13px; line-height: 1.45; }
+.fda > div { flex: 1; }
+.fda .btn { flex: none; }
+
 .toast {
   position: fixed; left: 24px; bottom: 24px; max-width: 420px;
   background: var(--ink); color: var(--bg); padding: 10px 14px; border-radius: 10px; box-shadow: var(--shadow);

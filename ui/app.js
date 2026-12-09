@@ -704,6 +704,16 @@ document.addEventListener('keydown', (e) => {
   if (e.metaKey && e.key === 'w') { e.preventDefault(); window.__TAURI__.window.getCurrentWindow().hide(); }
 });
 
+// The banner reflects the permission right now; a scan made before it was granted is redone in full.
+async function checkAccess() {
+  try {
+    const ok = await invoke('full_disk_access');
+    const was = !$('#fda').hidden;
+    $('#fda').hidden = ok;
+    if (ok && was) toast('Full Disk Access is on. Rescan to include the Trash and app data.');
+  } catch { /* older backend */ }
+}
+
 async function startScan(full = false) {
   try {
     setScanning(true);
@@ -1129,6 +1139,7 @@ addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setT
     updateScanView(p);
   });
   await listen('scan-done', async (e) => {
+    checkAccess();
     await loadGrowth();
     state.scan = e.payload;
     state.sel.clear();
@@ -1141,6 +1152,13 @@ addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setT
       ? `Updated ${p.updatedUnits} changed folder${p.updatedUnits === 1 ? '' : 's'} in ${(p.durationMs / 1000).toFixed(1)}s · ${fmt(reclaimable())} can be freed.`
       : `Full scan finished · ${fmt(reclaimable())} can be freed.`);
   });
+  checkAccess();
+  window.addEventListener('focus', checkAccess);
+  $('#fda-btn').onclick = () => {
+    invoke('open_full_disk_access');
+    toast('Turn on Spacewise in the list, then come back. The next scan reads everything again.');
+  };
+
   await listen('scan-cancelled', () => { setScanning(false); toast('Scan cancelled.'); });
 
   await listen('dups-progress', (e) => {

@@ -106,6 +106,9 @@ pub struct ScanResult {
     /// Folders re-read by an incremental scan; None for a full scan.
     #[serde(default)]
     pub updated_units: Option<u32>,
+    /// Scanned without Full Disk Access: the Trash, Mail and some app data were invisible.
+    #[serde(default)]
+    pub no_access: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]

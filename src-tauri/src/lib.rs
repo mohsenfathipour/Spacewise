@@ -145,6 +145,19 @@ fn reveal(app: AppHandle, path: String) -> Result<(), String> {
     actions::reveal(&shared(&app).home, &path)
 }
 
+/// macOS hides ~/.Trash from apps without Full Disk Access, so it doubles as a probe.
+fn has_full_disk_access(home: &std::path::Path) -> bool {
+    match std::fs::read_dir(home.join(".Trash")) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::PermissionDenied && e.raw_os_error() != Some(libc::EPERM),
+    }
+}
+
+#[tauri::command]
+fn full_disk_access(app: AppHandle) -> bool {
+    has_full_disk_access(&shared(&app).home)
+}
+
 #[tauri::command]
 fn open_full_disk_access() {
     let _ = std::process::Command::new("/usr/bin/open")
@@ -211,7 +224,9 @@ fn begin_scan(app: &AppHandle, full: bool) -> Result<(), String> {
             });
         }
         let s = shared(&app);
-        let prev = if full { None } else { s.last.lock().unwrap().clone() };
+        let access = has_full_disk_access(&s.home);
+        // A scan made without access reused as-is would keep the Trash etc. at 0 bytes.
+        let prev = if full { None } else { s.last.lock().unwrap().clone().filter(|p| !(p.no_access && access)) };
         let res = match prev.filter(|p| p.opts_sig == opts.sig() && p.event_id != 0 && rules::now() - p.full_at < 7 * 86_400) {
             None => scanner::scan(&opts, &counters, &cancel),
             Some(p) => {
@@ -232,6 +247,7 @@ fn begin_scan(app: &AppHandle, full: bool) -> Result<(), String> {
         finished.store(true, Relaxed);
         match res {
             Some(mut r) => {
+                r.no_access = !access;
                 r.suggestions.extend(docker::suggestions());
                 r.suggestions.extend(extras::device_backups(&s.home));
                 r.suggestions.extend(extras::time_machine_snapshots());
@@ -601,6 +617,7 @@ pub fn run() {
             empty_trash,
             reveal,
             open_full_disk_access,
+            full_disk_access,
             start_duplicates,
             cancel_duplicates,
             last_duplicates,

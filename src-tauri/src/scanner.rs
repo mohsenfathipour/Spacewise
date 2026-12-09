@@ -284,6 +284,7 @@ pub fn scan(o: &ScanOptions, counters: &Counters, cancel: &AtomicBool) -> Option
         opts_sig: o.sig(),
         full_at: now,
         updated_units: None,
+        no_access: false,
     })
 }
 
@@ -419,6 +420,7 @@ pub fn incremental(
         opts_sig: o.sig(),
         full_at: prev.full_at,
         updated_units: Some(plan.rewalked.load(Relaxed) as u32),
+        no_access: false,
     })
 }
 

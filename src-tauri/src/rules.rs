@@ -57,8 +57,8 @@ pub const KNOWN: &[Known] = &[
     k("Library/Caches/ms-playwright", PackageCaches, "Playwright browsers", "Browser builds for Playwright. Reinstall with `npx playwright install`.", Review, true),
     k(".cache/huggingface", PackageCaches, "Hugging Face cache", "Downloaded models and datasets. Re-downloading large models can take a while.", Review, false),
     k("Library/Caches/JetBrains", AppCaches, "JetBrains IDE caches", "Indexes and caches of JetBrains IDEs. Rebuilt on next launch (first indexing is slow).", Review, true),
-    k("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", AppCaches, "Mail downloads", "Copies of attachments you opened from Mail. The originals stay in your mailbox.", Safe, true),
-    k("Library/Logs", Logs, "User logs", "Application and crash logs. Only useful when debugging an app.", Safe, true),
+    k("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", AppCaches, "Mail downloads", "Copies of attachments you opened from Mail. Empties the folder; the originals stay in your mailbox.", Safe, true),
+    k("Library/Logs", Logs, "User logs", "Application and crash logs. Only useful when debugging an app. Empties the folder; files macOS protects are left in place.", Safe, true),
     k(".Trash", Trash, "Trash", "Files you already deleted. Space is only freed once the Trash is emptied.", Review, false),
 ];
 
