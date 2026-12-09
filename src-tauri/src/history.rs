@@ -54,7 +54,7 @@ pub struct Growth {
 pub fn snapshot(r: &ScanResult, disk_used: u64, disk_total: u64) -> Snapshot {
     let mut dirs = Vec::new();
     fn flat(n: &DirNode, root: &str, out: &mut Vec<(String, u64)>) {
-        let rel = n.path.strip_prefix(root).unwrap_or(&n.path).trim_start_matches('/').to_string();
+        let rel = n.path.strip_prefix(root).unwrap_or(&n.path).trim_start_matches(['/', '\\']).to_string();
         out.push((rel, n.bytes));
         for c in &n.children {
             flat(c, root, out);
@@ -136,7 +136,7 @@ fn parent(rel: &str) -> Option<&str> {
     if rel.is_empty() {
         None
     } else {
-        Some(rel.rsplit_once('/').map(|(p, _)| p).unwrap_or(""))
+        Some(rel.rsplit_once(['/', '\\']).map(|(p, _)| p).unwrap_or(""))
     }
 }
 

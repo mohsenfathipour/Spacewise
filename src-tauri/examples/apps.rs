@@ -12,7 +12,7 @@ fn main() {
     }
     for a in list.iter().filter(|a| ["PhpStorm", "Google Chrome", "Docker", "Cursor"].contains(&a.name.as_str())) {
         println!("\nLeftovers of {}:", a.name);
-        for l in apps::leftovers(&h, std::path::Path::new(&a.path)) {
+        for l in apps::leftovers_for(&h, &a.path).unwrap_or_default() {
             println!("  {:>9}  {:<20} {}{}", format_gb(l.bytes), l.kind, l.path.replace(h.to_str().unwrap(), "~"), if l.default_on { "" } else { "  (off by default)" });
         }
     }

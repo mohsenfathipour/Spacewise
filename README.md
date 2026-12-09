@@ -4,18 +4,20 @@
 
 # Spacewise
 
-**Free up disk space on your Mac, safely.**<br>
-A fast, open-source menu bar storage manager written in Rust. It finds large files, developer junk, duplicates and unused apps, and explains what is safe to remove.<br>
+**Free up disk space safely, on macOS, Windows and Linux.**<br>
+A fast, open-source menu bar and tray storage manager written in Rust. It finds large files, developer junk, duplicates and unused apps, and explains what is safe to remove.<br>
 Nothing is deleted without your approval.
 
 [![Latest release](https://img.shields.io/github/v/release/mohsenfathipour/Spacewise?style=flat-square&color=30b886)](https://github.com/mohsenfathipour/Spacewise/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/mohsenfathipour/Spacewise/total?style=flat-square&color=257de0)](https://github.com/mohsenfathipour/Spacewise/releases)
 [![macOS 12+](https://img.shields.io/badge/macOS-12%2B-111?style=flat-square&logo=apple)](https://github.com/mohsenfathipour/Spacewise/releases/latest)
+[![Windows 10+](https://img.shields.io/badge/Windows-10%2B-0078d4?style=flat-square)](#windows-beta)
+[![Linux](https://img.shields.io/badge/Linux-x64-f8bf00?style=flat-square&logo=linux&logoColor=white)](#linux-beta)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?style=flat-square&logo=rust)](https://www.rust-lang.org)
 [![Tauri 2](https://img.shields.io/badge/Tauri-2-24c8db?style=flat-square&logo=tauri)](https://tauri.app)
 [![MIT license](https://img.shields.io/github/license/mohsenfathipour/Spacewise?style=flat-square)](LICENSE)
 
-[**Download for Mac**](https://github.com/mohsenfathipour/Spacewise/releases/latest) · [Homebrew](#homebrew) · [Features](#features) · [What it cleans](#what-it-cleans) · [Safety](#safety) · [FAQ](#faq)
+[**Download**](https://github.com/mohsenfathipour/Spacewise/releases/latest) · [Homebrew](#homebrew) · [Windows](#windows-beta) · [Linux](#linux-beta) · [Features](#features) · [What it cleans](#what-it-cleans) · [Safety](#safety) · [FAQ](#faq)
 
 <br>
 
@@ -87,7 +89,7 @@ Finds identical files by content (size, then a quick hash, then a full BLAKE3 ha
 <td valign="top">
 
 ### Live scan
-Watch the biggest folders race as the scan runs. Later scans use macOS FSEvents to re-read only the folders that changed.
+Watch the biggest folders race as the scan runs. Later scans re-read only the folders that changed: from the FSEvents journal on macOS, and from a file watcher while Spacewise runs on Windows and Linux.
 
 </td>
 </tr>
@@ -133,6 +135,22 @@ Update with `brew upgrade --cask spacewise`. Then follow steps 2 and 3 below.
 3. Give Spacewise **Full Disk Access** (System Settings → Privacy & Security → Full Disk Access) so it can measure Mail, Safari and app containers. Settings in the app has a button that opens the right pane. Builds aren't notarized with an Apple Developer ID yet. Since 0.1.2 every release is signed with the same certificate, so macOS keeps this permission across updates; if Spacewise ever shows a yellow "can't see everything" banner, turn it off and on again in that list.
 
 Requires an Apple Silicon Mac with macOS 12 Monterey or later.
+
+### Windows (beta)
+
+Download **`Spacewise_<version>_x64-setup.exe`** (or the `.msi`) from the [latest release](https://github.com/mohsenfathipour/Spacewise/releases/latest) and run it. The installer isn't code-signed yet, so SmartScreen may say "Windows protected your PC": click **More info → Run anyway**. Spacewise lives in the system tray (click the arrow near the clock if it's hidden).
+
+On Windows, removed files go to the Recycle Bin, the Apps tab lists installed programs and Microsoft Store apps and runs each program's own uninstaller, and the suggestions cover `AppData\Local\Temp`, crash dumps, developer caches and the Recycle Bin. Requires Windows 10 or 11 (x64) with WebView2, which the installer adds if it's missing.
+
+### Linux (beta)
+
+From the [latest release](https://github.com/mohsenfathipour/Spacewise/releases/latest):
+
+- Debian, Ubuntu: `sudo apt install ./spacewise_<version>_amd64.deb`
+- Fedora, openSUSE: `sudo dnf install ./Spacewise-<version>-1.x86_64.rpm`
+- Anything else: `chmod +x Spacewise_<version>_amd64.AppImage` and run it.
+
+The tray icon needs a desktop with StatusNotifier support (KDE, Cinnamon, XFCE; on GNOME install the *AppIndicator* extension). The Apps tab covers Flatpak, Snap, AppImage and `.deb` desktop apps; removed files go to the desktop Trash (`~/.local/share/Trash`).
 
 ## Safety
 

@@ -3,7 +3,7 @@ name = "spacewise"
 version = "0.1.2"
 edition = "2021"
 license = "MIT"
-description = "Menu bar storage manager for macOS"
+description = "Tray storage manager that suggests what is safe to delete"
 
 [lib]
 name = "spacewise_lib"
@@ -20,10 +20,21 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rayon = "1"
 blake3 = "1"
-plist = "1"
-fsevent-sys = "4"
 trash = "5"
+plist = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+fsevent-sys = "4"
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+notify = { version = "8", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Registry"] }
+winreg = "0.55"
 
 [profile.dev]
 # keep target/ small: the disk is nearly full

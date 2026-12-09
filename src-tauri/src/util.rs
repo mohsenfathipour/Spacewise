@@ -10,7 +10,14 @@ pub fn find_bin(candidates: &[&str]) -> Option<String> {
 
 /// Run a command with a timeout; Ok(stdout) on exit status 0, Err(stderr or reason) otherwise.
 pub fn run(bin: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
-    let mut child = Command::new(bin)
+    let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    {
+        // GUI app: don't flash a console window for every command.
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

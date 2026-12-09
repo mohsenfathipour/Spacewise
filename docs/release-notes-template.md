@@ -5,6 +5,8 @@
 
 ## Install or upgrade
 
+### macOS
+
 With [Homebrew](https://brew.sh):
 
 ```sh
@@ -22,4 +24,16 @@ Either way, this build isn't notarized with an Apple Developer ID yet:
 
 Requires an Apple Silicon Mac with macOS 12 or later.
 
-SHA-256: `{{SHA256}}`
+SHA-256 of the DMG: `{{SHA256}}`
+
+### Windows (beta)
+
+Download `Spacewise_{{VERSION}}_x64-setup.exe` (or the `.msi`) below and run it. It isn't code-signed yet, so SmartScreen may show "Windows protected your PC": click **More info → Run anyway**. Requires Windows 10 or 11 (x64).
+
+### Linux (beta)
+
+- Debian, Ubuntu: `sudo apt install ./spacewise_{{VERSION}}_amd64.deb`
+- Fedora, openSUSE: `sudo dnf install ./Spacewise-{{VERSION}}-1.x86_64.rpm`
+- Other distributions: `chmod +x Spacewise_{{VERSION}}_amd64.AppImage` and run it.
+
+The Windows and Linux files are built by GitHub Actions and attached a few minutes after the release is published.

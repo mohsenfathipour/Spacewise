@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
-use spacewise_lib::{disk::format_gb, fsevents, scanner::*, settings::home};
+use spacewise_lib::{changes, disk::format_gb, scanner::*, settings::home};
 
 fn opts() -> ScanOptions {
     ScanOptions { root: home(), large_file_bytes: 100_000_000, large_file_cap: 300, keep_dir_bytes: 25_000_000,
@@ -22,10 +22,10 @@ fn main() {
     std::thread::sleep(Duration::from_secs(3));
 
     let t = Instant::now();
-    let start = fsevents::current_id();
-    let units: HashSet<String> = match fsevents::changed_since(&o.root, a.event_id, start, Duration::from_secs(30)) {
-        fsevents::Changes::Dirs(d) => fsevents::units(&o.root, &d),
-        fsevents::Changes::Everything(why) => panic!("journal said everything: {why}"),
+    let start = changes::current_id();
+    let units: HashSet<String> = match changes::changed_since(&o.root, a.event_id, start) {
+        changes::Changes::Dirs(d) => changes::units(&o.root, &d),
+        changes::Changes::Everything(why) => panic!("journal said everything: {why}"),
     };
     let mut sample: Vec<&String> = units.iter().collect();
     sample.sort();

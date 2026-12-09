@@ -125,16 +125,3 @@ pub fn changed_since(root: &Path, since: u64, until: u64, timeout: Duration) -> 
     }
     Changes::Dirs(c.dirs)
 }
-
-/// Map changed directories to scan units relative to `root`: "", "A" or "A/B".
-pub fn units(root: &Path, dirs: &HashSet<PathBuf>) -> HashSet<String> {
-    let data_prefix = Path::new("/System/Volumes/Data");
-    dirs.iter()
-        .filter_map(|d| {
-            let d = d.strip_prefix(data_prefix).map(|x| Path::new("/").join(x)).unwrap_or_else(|_| d.clone());
-            let rel = d.strip_prefix(root).ok()?;
-            let parts: Vec<String> = rel.components().take(2).map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-            Some(parts.join("/"))
-        })
-        .collect()
-}

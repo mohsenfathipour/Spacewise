@@ -4,6 +4,7 @@ use crate::model::{ActionKind, Category, Risk, Suggestion};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use crate::fsmeta::{mtime_of, tilde, under};
 
 pub struct Known {
     pub rel: &'static str,
@@ -28,65 +29,161 @@ const fn k(
 use Category::*;
 use Risk::*;
 
-/// Fixed locations under $HOME, matched exactly.
-pub const KNOWN: &[Known] = &[
-    k("Library/Developer/Xcode/DerivedData", Xcode, "Xcode DerivedData", "Build intermediates and indexes. Xcode rebuilds them on the next build.", Safe, true),
-    k("Library/Developer/Xcode/iOS DeviceSupport", Xcode, "iOS DeviceSupport", "Debug symbols for devices you once connected. Downloaded again when the device reconnects.", Safe, true),
-    k("Library/Developer/Xcode/watchOS DeviceSupport", Xcode, "watchOS DeviceSupport", "Debug symbols for watches you once connected. Downloaded again when needed.", Safe, true),
-    k("Library/Developer/Xcode/Archives", Xcode, "Xcode Archives", "Archived app builds. Keep the ones you may need to symbolicate crashes or resubmit.", Careful, false),
-    k("Library/Developer/CoreSimulator/Caches", Xcode, "Simulator caches", "Dyld and runtime caches for iOS simulators. Rebuilt on next launch.", Safe, true),
-    k("Library/Caches/Homebrew", PackageCaches, "Homebrew downloads", "Downloaded bottles and source archives. Same as `brew cleanup --prune=all`.", Safe, true),
-    k(".npm/_cacache", PackageCaches, "npm cache", "Packages npm downloaded. Fetched again by the next install.", Safe, true),
-    k("Library/Caches/Yarn", PackageCaches, "Yarn cache", "Packages Yarn downloaded. Fetched again by the next install.", Safe, true),
-    k("Library/Caches/pnpm", PackageCaches, "pnpm cache", "Metadata cache for pnpm. Rebuilt automatically.", Safe, true),
-    k("Library/pnpm/store", PackageCaches, "pnpm store", "Projects hard-link packages from here. Removing it means re-running `pnpm install` in each project.", Review, true),
-    k("Library/Caches/pip", PackageCaches, "pip cache", "Wheels pip downloaded. Fetched again when needed.", Safe, true),
-    k(".cache/pip", PackageCaches, "pip cache", "Wheels pip downloaded. Fetched again when needed.", Safe, true),
-    k(".cache/uv", PackageCaches, "uv cache", "Python packages uv downloaded. Same as `uv cache clean`.", Safe, true),
-    k("Library/Caches/pypoetry", PackageCaches, "Poetry cache", "Packages and virtualenvs cached by Poetry.", Review, true),
-    k("Library/Caches/go-build", PackageCaches, "Go build cache", "Compiled Go packages. Same as `go clean -cache`.", Safe, true),
+/// Locations every platform shares (tools that use the same folder everywhere).
+const COMMON: &[Known] = &[
     k(".cargo/registry/cache", PackageCaches, "Cargo crate archives", "Downloaded .crate files. Fetched again by the next build.", Safe, true),
     k(".cargo/registry/src", PackageCaches, "Cargo crate sources", "Unpacked crate sources. Re-extracted from archives or the registry.", Safe, true),
     k(".cargo/git/checkouts", PackageCaches, "Cargo git checkouts", "Git dependencies checked out by Cargo. Re-cloned when needed.", Safe, true),
     k(".gradle/caches", PackageCaches, "Gradle caches", "Downloaded dependencies and build caches. Rebuilt by the next Gradle build.", Safe, true),
     k(".gradle/wrapper/dists", PackageCaches, "Gradle distributions", "Gradle versions the wrapper downloaded. Fetched again per project.", Review, true),
     k(".m2/repository", PackageCaches, "Maven repository", "Downloaded Maven artifacts. Fetched again, unless you installed local-only artifacts here.", Review, true),
-    k("Library/Caches/composer", PackageCaches, "Composer cache", "Packages and VCS clones Composer downloaded. Same as `composer clear-cache`.", Safe, true),
-    k(".composer/cache", PackageCaches, "Composer cache", "Packages Composer downloaded. Same as `composer clear-cache`.", Safe, true),
-    k("Library/Caches/CocoaPods", PackageCaches, "CocoaPods cache", "Downloaded pods. Fetched again by `pod install`.", Safe, true),
-    k("Library/Caches/ms-playwright", PackageCaches, "Playwright browsers", "Browser builds for Playwright. Reinstall with `npx playwright install`.", Review, true),
     k(".cache/huggingface", PackageCaches, "Hugging Face cache", "Downloaded models and datasets. Re-downloading large models can take a while.", Review, false),
-    k("Library/Caches/JetBrains", AppCaches, "JetBrains IDE caches", "Indexes and caches of JetBrains IDEs. Rebuilt on next launch (first indexing is slow).", Review, true),
-    k("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", AppCaches, "Mail downloads", "Copies of attachments you opened from Mail. Empties the folder; the originals stay in your mailbox.", Safe, true),
-    k("Library/Logs", Logs, "User logs", "Application and crash logs. Only useful when debugging an app. Empties the folder; files macOS protects are left in place.", Safe, true),
-    k(".Trash", Trash, "Trash", "Files you already deleted. Space is only freed once the Trash is emptied.", Review, false),
 ];
 
-/// Directories never descended into for suggestions or sizes.
-pub const SKIP: &[&str] = &[
-    "Library/CloudStorage",            // File Provider placeholders (Dropbox/OneDrive/Drive)
-    "Library/Mobile Documents",        // iCloud Drive (deleting here deletes in iCloud)
-    "Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari.SafeBrowsing",
-];
+#[cfg(target_os = "macos")]
+mod os {
+    use super::*;
+    pub const KNOWN: &[Known] = &[
+        k("Library/Developer/Xcode/DerivedData", Xcode, "Xcode DerivedData", "Build intermediates and indexes. Xcode rebuilds them on the next build.", Safe, true),
+        k("Library/Developer/Xcode/iOS DeviceSupport", Xcode, "iOS DeviceSupport", "Debug symbols for devices you once connected. Downloaded again when the device reconnects.", Safe, true),
+        k("Library/Developer/Xcode/watchOS DeviceSupport", Xcode, "watchOS DeviceSupport", "Debug symbols for watches you once connected. Downloaded again when needed.", Safe, true),
+        k("Library/Developer/Xcode/Archives", Xcode, "Xcode Archives", "Archived app builds. Keep the ones you may need to symbolicate crashes or resubmit.", Careful, false),
+        k("Library/Developer/CoreSimulator/Caches", Xcode, "Simulator caches", "Dyld and runtime caches for iOS simulators. Rebuilt on next launch.", Safe, true),
+        k("Library/Caches/Homebrew", PackageCaches, "Homebrew downloads", "Downloaded bottles and source archives. Same as `brew cleanup --prune=all`.", Safe, true),
+        k(".npm/_cacache", PackageCaches, "npm cache", "Packages npm downloaded. Fetched again by the next install.", Safe, true),
+        k("Library/Caches/Yarn", PackageCaches, "Yarn cache", "Packages Yarn downloaded. Fetched again by the next install.", Safe, true),
+        k("Library/Caches/pnpm", PackageCaches, "pnpm cache", "Metadata cache for pnpm. Rebuilt automatically.", Safe, true),
+        k("Library/pnpm/store", PackageCaches, "pnpm store", "Projects hard-link packages from here. Removing it means re-running `pnpm install` in each project.", Review, true),
+        k("Library/Caches/pip", PackageCaches, "pip cache", "Wheels pip downloaded. Fetched again when needed.", Safe, true),
+        k(".cache/pip", PackageCaches, "pip cache", "Wheels pip downloaded. Fetched again when needed.", Safe, true),
+        k(".cache/uv", PackageCaches, "uv cache", "Python packages uv downloaded. Same as `uv cache clean`.", Safe, true),
+        k("Library/Caches/pypoetry", PackageCaches, "Poetry cache", "Packages and virtualenvs cached by Poetry.", Review, true),
+        k("Library/Caches/go-build", PackageCaches, "Go build cache", "Compiled Go packages. Same as `go clean -cache`.", Safe, true),
+        k("Library/Caches/composer", PackageCaches, "Composer cache", "Packages and VCS clones Composer downloaded. Same as `composer clear-cache`.", Safe, true),
+        k(".composer/cache", PackageCaches, "Composer cache", "Packages Composer downloaded. Same as `composer clear-cache`.", Safe, true),
+        k("Library/Caches/CocoaPods", PackageCaches, "CocoaPods cache", "Downloaded pods. Fetched again by `pod install`.", Safe, true),
+        k("Library/Caches/ms-playwright", PackageCaches, "Playwright browsers", "Browser builds for Playwright. Reinstall with `npx playwright install`.", Review, true),
+        k("Library/Caches/JetBrains", AppCaches, "JetBrains IDE caches", "Indexes and caches of JetBrains IDEs. Rebuilt on next launch (first indexing is slow).", Review, true),
+        k("Library/Containers/com.apple.mail/Data/Library/Mail Downloads", AppCaches, "Mail downloads", "Copies of attachments you opened from Mail. Empties the folder; the originals stay in your mailbox.", Safe, true),
+        k("Library/Logs", Logs, "User logs", "Application and crash logs. Only useful when debugging an app. Empties the folder; files macOS protects are left in place.", Safe, true),
+        k(".Trash", Trash, "Trash", "Files you already deleted. Space is only freed once the Trash is emptied.", Review, false),
+    ];
+    /// Folders whose children are app caches.
+    pub const CACHES: Option<&str> = Some("Library/Caches");
+    pub const DROPBOX: Option<&str> = Some("Dropbox");
+    /// Top-level folders that never hold projects (no build-output suggestions inside).
+    pub const NOT_PROJECTS: &[&str] = &["Library", "Applications"];
+    pub const SKIP: &[&str] = &[
+        "Library/CloudStorage",     // File Provider placeholders (Dropbox/OneDrive/Drive)
+        "Library/Mobile Documents", // iCloud Drive (deleting here deletes in iCloud)
+        "Library/Containers/com.apple.Safari/Data/Library/Caches/com.apple.Safari.SafeBrowsing",
+    ];
+    pub const PROTECTED_TREES: &[&str] = &[
+        "Library/CloudStorage", "Library/Mobile Documents", "Library/Containers/com.docker.docker",
+        "Library/Group Containers", "Library/Keychains", ".dropbox", ".ssh", ".gnupg",
+    ];
+    pub const PROTECTED_ROOTS: &[&str] = &[
+        "", "Library", "Library/Caches", "Library/Application Support", "Library/Containers",
+        "Library/Developer", "Library/Preferences", "Documents", "Desktop", "Downloads", "Dropbox",
+        "Movies", "Music", "Pictures", "Applications", ".Trash", ".cargo", ".npm", ".gradle", ".m2", ".cache",
+    ];
+    /// Folders macOS guards with a "deny delete" ACL: emptied instead of removed.
+    pub const CONTENTS_ONLY: &[&str] = &["Library/Logs", "Library/Containers/com.apple.mail/Data/Library/Mail Downloads"];
+}
 
-/// Paths the action layer refuses to touch, relative to $HOME (exact match or anything inside).
-pub const PROTECTED_TREES: &[&str] = &[
-    "Library/CloudStorage",
-    "Library/Mobile Documents",
-    "Library/Containers/com.docker.docker",
-    "Library/Group Containers",
-    "Library/Keychains",
-    ".dropbox",
-    ".ssh",
-    ".gnupg",
-];
+#[cfg(target_os = "linux")]
+mod os {
+    use super::*;
+    pub const KNOWN: &[Known] = &[
+        k(".npm/_cacache", PackageCaches, "npm cache", "Packages npm downloaded. Fetched again by the next install.", Safe, true),
+        k(".cache/yarn", PackageCaches, "Yarn cache", "Packages Yarn downloaded. Fetched again by the next install.", Safe, true),
+        k(".local/share/pnpm/store", PackageCaches, "pnpm store", "Projects hard-link packages from here. Removing it means re-running `pnpm install` in each project.", Review, true),
+        k(".cache/pip", PackageCaches, "pip cache", "Wheels pip downloaded. Fetched again when needed.", Safe, true),
+        k(".cache/uv", PackageCaches, "uv cache", "Python packages uv downloaded. Same as `uv cache clean`.", Safe, true),
+        k(".cache/pypoetry", PackageCaches, "Poetry cache", "Packages and virtualenvs cached by Poetry.", Review, true),
+        k(".cache/go-build", PackageCaches, "Go build cache", "Compiled Go packages. Same as `go clean -cache`.", Safe, true),
+        k(".cache/composer", PackageCaches, "Composer cache", "Packages Composer downloaded. Same as `composer clear-cache`.", Safe, true),
+        k(".cache/ms-playwright", PackageCaches, "Playwright browsers", "Browser builds for Playwright. Reinstall with `npx playwright install`.", Review, true),
+        k(".cache/JetBrains", AppCaches, "JetBrains IDE caches", "Indexes and caches of JetBrains IDEs. Rebuilt on next launch (first indexing is slow).", Review, true),
+        k(".cache/thumbnails", AppCaches, "Thumbnails", "Previews your file manager made. Recreated when you browse folders again.", Safe, true),
+        k(".local/share/Trash", Trash, "Trash", "Files you already deleted. Space is only freed once the Trash is emptied.", Review, false),
+    ];
+    pub const CACHES: Option<&str> = Some(".cache");
+    /// Dropbox for Linux has no online-only files, so it gets no Dropbox suggestions.
+    pub const DROPBOX: Option<&str> = None;
+    pub const NOT_PROJECTS: &[&str] = &["snap"];
+    pub const SKIP: &[&str] = &[".gvfs", ".cache/doc"]; // FUSE mounts
+    pub const PROTECTED_TREES: &[&str] = &[".dropbox", ".dropbox-dist", ".ssh", ".gnupg", ".pki", ".local/share/keyrings", ".mozilla", ".thunderbird"];
+    pub const PROTECTED_ROOTS: &[&str] = &[
+        "", ".cache", ".config", ".local", ".local/share", ".local/state", ".local/share/Trash",
+        "Documents", "Desktop", "Downloads", "Dropbox", "Music", "Pictures", "Videos", "snap",
+        ".cargo", ".npm", ".gradle", ".m2",
+    ];
+    pub const CONTENTS_ONLY: &[&str] = &[];
+}
 
-/// Paths that may not themselves be removed (their contents may).
-pub const PROTECTED_ROOTS: &[&str] = &[
-    "", "Library", "Library/Caches", "Library/Application Support", "Library/Containers",
-    "Library/Developer", "Library/Preferences", "Documents", "Desktop", "Downloads", "Dropbox",
-    "Movies", "Music", "Pictures", "Applications", ".Trash", ".cargo", ".npm", ".gradle", ".m2", ".cache",
-];
+#[cfg(windows)]
+mod os {
+    use super::*;
+    pub const KNOWN: &[Known] = &[
+        k("AppData/Local/Temp", AppCaches, "Temporary files", "Files apps and installers left behind. Empties the folder; files in use are left in place.", Safe, true),
+        k("AppData/Local/npm-cache", PackageCaches, "npm cache", "Packages npm downloaded. Fetched again by the next install.", Safe, true),
+        k("AppData/Local/Yarn/Cache", PackageCaches, "Yarn cache", "Packages Yarn downloaded. Fetched again by the next install.", Safe, true),
+        k("AppData/Local/pnpm/store", PackageCaches, "pnpm store", "Projects hard-link packages from here. Removing it means re-running `pnpm install` in each project.", Review, true),
+        k("AppData/Local/pip/cache", PackageCaches, "pip cache", "Wheels pip downloaded. Fetched again when needed.", Safe, true),
+        k("AppData/Local/uv/cache", PackageCaches, "uv cache", "Python packages uv downloaded. Same as `uv cache clean`.", Safe, true),
+        k("AppData/Local/pypoetry/Cache", PackageCaches, "Poetry cache", "Packages and virtualenvs cached by Poetry.", Review, true),
+        k("AppData/Local/go-build", PackageCaches, "Go build cache", "Compiled Go packages. Same as `go clean -cache`.", Safe, true),
+        k("AppData/Local/Composer", PackageCaches, "Composer cache", "Packages Composer downloaded. Same as `composer clear-cache`.", Safe, true),
+        k("AppData/Local/ms-playwright", PackageCaches, "Playwright browsers", "Browser builds for Playwright. Reinstall with `npx playwright install`.", Review, true),
+        k("AppData/Local/NuGet/v3-cache", PackageCaches, "NuGet HTTP cache", "Package metadata NuGet downloaded. Same as `dotnet nuget locals http-cache --clear`.", Safe, true),
+        k(".nuget/packages", PackageCaches, "NuGet packages", "Every NuGet package version your projects restored. Restored again by the next build.", Review, true),
+        k("AppData/Local/JetBrains", AppCaches, "JetBrains IDE caches", "Indexes and caches of JetBrains IDEs. Rebuilt on next launch (first indexing is slow).", Review, true),
+        k("AppData/Local/CrashDumps", Logs, "Crash dumps", "Memory dumps from apps that crashed. Only useful when debugging those crashes.", Safe, true),
+    ];
+    /// AppData\Local mixes caches with real app data, so only the known entries above are suggested.
+    pub const CACHES: Option<&str> = None;
+    pub const DROPBOX: Option<&str> = Some("Dropbox");
+    pub const NOT_PROJECTS: &[&str] = &["AppData"];
+    pub const SKIP: &[&str] = &["iCloudDrive", "AppData/Local/Packages", "AppData/Local/Docker/wsl"];
+    pub const PROTECTED_TREES: &[&str] = &[
+        "iCloudDrive", "AppData/Local/Packages", "AppData/Local/Docker", "AppData/Local/Microsoft",
+        "AppData/Roaming/Microsoft", "AppData/Roaming/Dropbox", "AppData/Local/Dropbox", ".ssh", ".gnupg",
+    ];
+    pub const PROTECTED_ROOTS: &[&str] = &[
+        "", "AppData", "AppData/Local", "AppData/Roaming", "AppData/LocalLow", "Documents", "Desktop", "Downloads",
+        "Dropbox", "Music", "Pictures", "Videos", "Favorites", "Contacts", "Links", "Saved Games", "Searches",
+        ".cargo", ".gradle", ".m2", ".cache", ".nuget",
+    ];
+    pub const CONTENTS_ONLY: &[&str] = &["AppData/Local/Temp"];
+}
+
+pub use os::{CACHES, CONTENTS_ONLY, DROPBOX, NOT_PROJECTS, PROTECTED_ROOTS, PROTECTED_TREES, SKIP};
+
+/// Every known location for this platform: the shared ones, then the OS-specific ones.
+pub fn known() -> &'static [&'static Known] {
+    static ALL: std::sync::OnceLock<Vec<&'static Known>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| COMMON.iter().chain(os::KNOWN.iter()).collect())
+}
+
+/// Cloud-synced folders where deleting a file deletes it everywhere. OneDrive's folder
+/// is named after the account ("OneDrive", "OneDrive - Company"), so it's matched by prefix.
+pub fn is_cloud_folder(rel: &Path) -> bool {
+    let Some(first) = rel.components().next().and_then(|c| c.as_os_str().to_str()) else { return false };
+    cfg!(windows) && first.starts_with("OneDrive")
+}
+
+/// Why `rel` (relative to home) may not be removed, if it may not.
+pub fn protected(rel: &Path) -> Option<&'static str> {
+    let as_path = |r: &str| r.split('/').filter(|s| !s.is_empty()).collect::<PathBuf>();
+    if PROTECTED_ROOTS.iter().any(|r| as_path(r) == rel) {
+        return Some("protected folder");
+    }
+    if is_cloud_folder(rel) || PROTECTED_TREES.iter().any(|t| rel.starts_with(as_path(t))) {
+        return Some("protected location (cloud storage, Docker data or credentials)");
+    }
+    None
+}
 
 #[derive(Clone, Debug)]
 pub enum HitKind {
@@ -108,25 +205,25 @@ pub struct Rules {
     pub home: PathBuf,
     known: HashMap<PathBuf, usize>,
     pub skip: Vec<PathBuf>,
-    pub caches: PathBuf,
+    pub caches: Option<PathBuf>,
     pub downloads: PathBuf,
-    pub dropbox: PathBuf,
+    pub dropbox: Option<PathBuf>,
 }
 
 impl Rules {
     pub fn new(home: &Path) -> Self {
         Self {
             home: home.to_path_buf(),
-            known: KNOWN.iter().enumerate().map(|(i, k)| (home.join(k.rel), i)).collect(),
-            skip: SKIP.iter().map(|s| home.join(s)).collect(),
-            caches: home.join("Library/Caches"),
+            known: known().iter().enumerate().map(|(i, k)| (under(home, k.rel), i)).collect(),
+            skip: SKIP.iter().map(|s| under(home, s)).collect(),
+            caches: CACHES.map(|c| under(home, c)),
             downloads: home.join("Downloads"),
-            dropbox: home.join("Dropbox"),
+            dropbox: DROPBOX.map(|d| under(home, d)),
         }
     }
 
     pub fn is_skipped(&self, p: &Path) -> bool {
-        self.skip.iter().any(|s| s == p)
+        self.skip.iter().any(|s| s == p) || p.strip_prefix(&self.home).map_or(false, |r| r.components().count() == 1 && is_cloud_folder(r))
     }
 
     /// Classify a directory before descending into it.
@@ -134,14 +231,14 @@ impl Rules {
         if let Some(&i) = self.known.get(path) {
             return Some(HitKind::Known(i));
         }
-        if parent == self.caches {
+        if self.caches.as_deref() == Some(parent) {
             return Some(HitKind::CacheChild);
         }
         // Build artifacts only in ordinary project folders: never inside ~/Library,
         // hidden tool dirs (~/.vscode/extensions, ~/.nvm, global npm installs …) or a node_modules tree.
         let rel = path.strip_prefix(&self.home).ok()?;
         let first = rel.components().next()?.as_os_str().to_str()?;
-        if first.starts_with('.') || first == "Library" || first == "Applications" {
+        if first.starts_with('.') || NOT_PROJECTS.contains(&first) {
             return None;
         }
         if rel.parent()?.components().any(|c| c.as_os_str() == "node_modules") {
@@ -172,14 +269,12 @@ pub fn now() -> i64 {
 }
 
 pub fn mtime(p: &Path) -> i64 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(p).map(|m| m.mtime()).unwrap_or(0)
+    std::fs::symlink_metadata(p).map(|m| mtime_of(&m)).unwrap_or(0)
 }
 
 /// When a project was last touched: newest mtime among the project dir and its
 /// top-level entries, ignoring the artifact dirs themselves (they change on every build).
 fn project_last_touched(project: &Path) -> i64 {
-    use std::os::unix::fs::MetadataExt;
     let ignore = ["node_modules", "target", "build", "dist", ".next", ".turbo", ".gradle", "Pods", ".venv", "venv", ".DS_Store"];
     let mut newest = 0;
     if let Ok(rd) = std::fs::read_dir(project) {
@@ -188,7 +283,7 @@ fn project_last_touched(project: &Path) -> i64 {
                 continue;
             }
             if let Ok(m) = e.metadata() {
-                newest = newest.max(m.mtime());
+                newest = newest.max(mtime_of(&m));
             }
         }
     }
@@ -206,7 +301,7 @@ pub struct SuggestOpts {
 
 pub fn suggestions(hits: Vec<Hit>, home: &Path, o: &SuggestOpts) -> Vec<Suggestion> {
     let mut out = Vec::new();
-    let rel = |p: &Path| p.strip_prefix(home).map(|r| format!("~/{}", r.display())).unwrap_or_else(|_| p.display().to_string());
+    let rel = |p: &Path| tilde(home, p);
 
     for h in hits {
         if h.bytes < o.min_bytes {
@@ -216,7 +311,7 @@ pub fn suggestions(hits: Vec<Hit>, home: &Path, o: &SuggestOpts) -> Vec<Suggesti
         let modified = Some(mtime(&h.path));
         let s = match h.kind {
             HitKind::Known(i) => {
-                let k = &KNOWN[i];
+                let k = known()[i];
                 let action = if k.category == Trash { ActionKind::EmptyTrash } else { ActionKind::Trash };
                 Suggestion {
                     id: path.clone(), category: k.category, title: k.title.into(), detail: k.detail.into(),
@@ -261,7 +356,7 @@ pub fn suggestions(hits: Vec<Hit>, home: &Path, o: &SuggestOpts) -> Vec<Suggesti
                 let age = days_ago(modified.unwrap_or(0));
                 Suggestion {
                     id: path.clone(), category: Dropbox, title: rel(&h.path),
-                    detail: format!("Not modified for {age} days. In Finder: right-click → Make online-only. It stays in Dropbox and downloads when opened."),
+                    detail: format!("Not modified for {age} days. In {}: right-click → Make online-only. It stays in Dropbox and downloads when opened.", crate::platform::FILE_MANAGER),
                     path: Some(path), bytes: h.bytes, risk: Safe, action: ActionKind::Reveal, permanent_ok: false, modified,
                 }
             }
@@ -274,7 +369,7 @@ pub fn suggestions(hits: Vec<Hit>, home: &Path, o: &SuggestOpts) -> Vec<Suggesti
 
 pub fn is_installer(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    [".dmg", ".pkg", ".zip", ".iso", ".xip", ".tar.gz", ".tgz", ".rar", ".7z", ".mpkg"]
+    [".dmg", ".pkg", ".zip", ".iso", ".xip", ".tar.gz", ".tgz", ".rar", ".7z", ".mpkg", ".exe", ".msi", ".msix", ".deb", ".rpm", ".appimage"]
         .iter()
         .any(|e| n.ends_with(e))
 }

@@ -18,8 +18,18 @@ const CATEGORY = {
   'system': 'System',
 };
 const RISK = { safe: 'Safe', review: 'Review', careful: 'Careful' };
+// Words and separators for this OS; replaced at boot from the backend.
+let PLAT = { os: 'macos', fileManager: 'Finder', trash: 'Trash', sep: '/' };
+const IS_MAC = () => PLAT.os === 'macos';
+const OS_NAME = () => ({ macos: 'macOS', windows: 'Windows', linux: 'Linux' }[PLAT.os] ?? 'the system');
 // Mirrors PROTECTED_TREES in rules.rs; the backend enforces it regardless.
-const PROTECTED = ['Library/CloudStorage', 'Library/Mobile Documents', 'Library/Containers/com.docker.docker', 'Library/Group Containers', 'Library/Keychains', '.dropbox', '.ssh', '.gnupg'];
+const PROTECTED_BY_OS = {
+  macos: ['Library/CloudStorage', 'Library/Mobile Documents', 'Library/Containers/com.docker.docker', 'Library/Group Containers', 'Library/Keychains', '.dropbox', '.ssh', '.gnupg'],
+  windows: ['iCloudDrive', 'AppData/Local/Packages', 'AppData/Local/Docker', 'AppData/Local/Microsoft', 'AppData/Roaming/Microsoft', 'AppData/Roaming/Dropbox', 'AppData/Local/Dropbox', '.ssh', '.gnupg'],
+  linux: ['.dropbox', '.dropbox-dist', '.local/share/keyrings', '.local/share/docker', '.mozilla', '.ssh', '.gnupg', 'snap'],
+};
+const PROTECTED = () => PROTECTED_BY_OS[PLAT.os] ?? [];
+const basename = (p) => String(p).split(/[\\/]/).pop();
 
 const state = {
   disk: null,
@@ -68,10 +78,11 @@ function ago(secs) {
   return (d / 86400 / 365).toFixed(1) + ' yr ago';
 }
 const home = () => state.scan?.root ?? '';
-const tilde = (p) => (p && home() && p.startsWith(home() + '/') ? '~' + p.slice(home().length) : p);
-const rel = (p) => (p.startsWith(home() + '/') ? p.slice(home().length + 1) : null);
-const isProtected = (p) => { const r = rel(p); return r !== null && PROTECTED.some((t) => r === t || r.startsWith(t + '/')); };
-const inDropbox = (p) => p.startsWith(home() + '/Dropbox/');
+const tilde = (p) => (p && home() && p.startsWith(home() + PLAT.sep) ? '~' + p.slice(home().length) : p);
+// relative to home, always with '/' so it compares with the lists above
+const rel = (p) => (p.startsWith(home() + PLAT.sep) ? p.slice(home().length + 1).split(PLAT.sep).join('/') : null);
+const isProtected = (p) => { const r = rel(p); return r !== null && PROTECTED().some((t) => r === t || r.startsWith(t + '/') || (PLAT.os === 'windows' && t === 'iCloudDrive' && r.startsWith('OneDrive'))); };
+const inDropbox = (p) => p.startsWith(home() + PLAT.sep + 'Dropbox' + PLAT.sep);
 const matches = (...fields) => !state.filter || fields.some((f) => f && f.toLowerCase().includes(state.filter));
 
 let toastTimer;
@@ -109,7 +120,7 @@ function renderSegbar(d) {
   const homeBytes = sc ? Math.min(sc.totalBytes, d.used) : 0;
   const parts = sc
     ? [
-        { k: 'sys', name: 'System & apps', v: Math.max(0, d.used - homeBytes), hint: 'macOS, applications and everything outside your home folder' },
+        { k: 'sys', name: 'System & apps', v: Math.max(0, d.used - homeBytes), hint: `${OS_NAME()}, applications and everything outside your home folder` },
         { k: 'mine', name: 'Your files', v: Math.max(0, homeBytes - rec), hint: 'Your home folder, minus what can be freed' },
         { k: 'rec', name: 'Can be freed', v: rec, hint: 'Total of all suggestions' },
         { k: 'free', name: 'Free', v: d.free },
@@ -232,7 +243,7 @@ function setScanning(on) {
 
 // ---------- rows ----------
 const revealBtn = (path) =>
-  `<button class="icon-btn reveal" data-reveal="${esc(path)}" title="Show in Finder" aria-label="Show in Finder">
+  `<button class="icon-btn reveal" data-reveal="${esc(path)}" title="Show in ${PLAT.fileManager}" aria-label="Show in ${PLAT.fileManager}">
      <svg viewBox="0 0 16 16" width="14" height="14"><path fill="currentColor" d="M9 2h5v5h-1.5V4.6L7.3 9.8 6.2 8.7l5.2-5.2H9V2zM3 4h4v1.5H3.5v7h7V9H12v4a1 1 0 01-1 1H3a1 1 0 01-1-1V5a1 1 0 011-1z"/></svg>
    </button>`;
 
@@ -244,7 +255,7 @@ function suggestionRow(s) {
   return `<div class="row ${checked ? 'checked' : ''}" data-id="${esc(s.id)}">
     ${actionable ? `<input type="checkbox" data-id="${esc(s.id)}" ${checked ? 'checked' : ''} />` : '<span></span>'}
     <div><div class="title">${esc(s.title)}</div><div class="detail" title="${esc(s.detail)}">${esc(s.detail)}</div>${sub}</div>
-    ${actionable ? `<span class="pill ${s.risk}">${RISK[s.risk]}</span>` : '<span class="pill info">In Finder</span>'}
+    ${actionable ? `<span class="pill ${s.risk}">${RISK[s.risk]}</span>` : `<span class="pill info">In ${PLAT.fileManager}</span>`}
     <div class="size">${s.bytes ? fmt(s.bytes) : '<span style="color:var(--muted);font-weight:500">purgeable</span>'}</div>
     ${right}
   </div>`;
@@ -305,11 +316,11 @@ function renderLarge() {
     .map((f) => {
       const prot = isProtected(f.path);
       const checked = state.selLarge.has(f.path);
-      const name = f.path.split('/').pop();
+      const name = basename(f.path);
       const dir = tilde(f.path.slice(0, f.path.length - name.length - 1));
       let tag = `<span class="pill info">${ago(f.modified)}</span>`;
       if (prot) tag = '<span class="pill info" title="App data or cloud storage. Clean it from the app that owns it.">Protected</span>';
-      else if (inDropbox(f.path)) tag = '<span class="pill review" title="Deleting it here also deletes it from Dropbox. To only free local space, make it online-only in Finder.">Dropbox</span>';
+      else if (inDropbox(f.path)) tag = '<span class="pill review" title="Deleting it here also deletes it from Dropbox. To only free local space, make it online-only in ${PLAT.fileManager}.">Dropbox</span>';
       return `<div class="row ${checked ? 'checked' : ''} ${prot ? 'disabled' : ''}" data-file="${esc(f.path)}">
         ${prot ? '<span></span>' : `<input type="checkbox" data-file="${esc(f.path)}" ${checked ? 'checked' : ''} />`}
         <div><div class="title">${esc(name)}</div><div class="path"><bdi>${esc(dir)}</bdi></div></div>
@@ -453,7 +464,7 @@ function selectedItems() {
   if (state.tab === 'large') {
     return state.scan.largeFiles
       .filter((f) => state.selLarge.has(f.path))
-      .map((f) => ({ id: f.path, path: f.path, bytes: f.bytes, action: 'trash', permanentOk: false, title: f.path.split('/').pop() }));
+      .map((f) => ({ id: f.path, path: f.path, bytes: f.bytes, action: 'trash', permanentOk: false, title: basename(f.path) }));
   }
   if (state.tab === 'apps' && state.apps) {
     return state.apps.filter((a) => state.selApps.has(a.path)).map((a) => ({ id: a.path, path: a.path, bytes: a.bytes, action: 'app', title: a.name, app: a }));
@@ -483,10 +494,10 @@ function renderTrashBanner() {
   if (state.trashProgress) return showTrashProgress(state.trashProgress);
   $('#trash-banner').hidden = state.trashed <= 0;
   $('#trash-banner').classList.remove('busy');
-  $('#trash-banner-text').textContent = `${fmt(state.trashed)} moved to the Trash this session. Empty it to get the space back.`;
+  $('#trash-banner-text').textContent = `${fmt(state.trashed)} moved to the ${PLAT.trash} this session. Empty it to get the space back.`;
   const b = $('#empty-trash-btn');
   b.disabled = false;
-  b.textContent = 'Empty Trash';
+  b.textContent = `Empty ${PLAT.trash}`;
 }
 
 // Live progress while the Trash is emptied, from the button or from a clean-up that includes it.
@@ -501,8 +512,8 @@ function showTrashProgress(p) {
   }
   const pct = p.totalBytes ? Math.min(100, Math.round((p.bytes / p.totalBytes) * 100)) : 0;
   $('#trash-banner-text').innerHTML = p.measuring
-    ? `<span>Measuring the Trash… <b>${fmtCount(p.totalFiles)}</b> items · <b>${fmt(p.totalBytes)}</b></span><div class="tbar indeterminate"><div></div></div>`
-    : `<span>Emptying the Trash… <b>${pct}%</b> · ${fmt(p.bytes)} of ${fmt(p.totalBytes)} · ${fmtCount(p.files)} of ${fmtCount(p.totalFiles)} items</span><div class="tbar"><div style="width:${pct}%"></div></div>`;
+    ? `<span>Measuring the ${PLAT.trash}… <b>${fmtCount(p.totalFiles)}</b> items · <b>${fmt(p.totalBytes)}</b></span><div class="tbar indeterminate"><div></div></div>`
+    : `<span>Emptying the ${PLAT.trash}… <b>${pct}%</b> · ${fmt(p.bytes)} of ${fmt(p.totalBytes)} · ${fmtCount(p.files)} of ${fmtCount(p.totalFiles)} items</span><div class="tbar"><div style="width:${pct}%"></div></div>`;
 }
 
 function trashFinished(r) {
@@ -531,14 +542,14 @@ async function cleanUp() {
   if (state.tab === 'apps') return uninstallMany(selectedItems().map((s) => s.app));
   const p = plan();
   const lines = [];
-  if (p.trash.length) lines.push([`Move ${p.trash.length} item${p.trash.length > 1 ? 's' : ''} to the Trash`, sum(p.trash)]);
+  if (p.trash.length) lines.push([`Move ${p.trash.length} item${p.trash.length > 1 ? 's' : ''} to the ${PLAT.trash}`, sum(p.trash)]);
   if (p.del.length) lines.push([`Delete ${p.del.length} item${p.del.length > 1 ? 's' : ''} permanently`, sum(p.del)]);
   for (const c of p.cmd) lines.push([c.title, c.bytes]);
-  if (p.dup.length) lines.push([`Move ${p.dup.length} duplicate cop${p.dup.length > 1 ? 'ies' : 'y'} to the Trash`, sum(p.dup)]);
-  if (p.empty) lines.push(['Empty the Trash', p.empty.bytes]);
+  if (p.dup.length) lines.push([`Move ${p.dup.length} duplicate cop${p.dup.length > 1 ? 'ies' : 'y'} to the ${PLAT.trash}`, sum(p.dup)]);
+  if (p.empty) lines.push([`Empty the ${PLAT.trash}`, p.empty.bytes]);
   const notes = [];
   if (p.del.length || p.empty) notes.push('Permanently deleted items cannot be restored.');
-  if (p.trash.length || p.dup.length) notes.push('Items in the Trash still take space until it is emptied.');
+  if (p.trash.length || p.dup.length) notes.push(`Items in the ${PLAT.trash} still take space until it is emptied.`);
   if (p.dup.length) notes.push('Each copy is checked again and only moved if it is still identical to the one you keep.');
   if (p.cmd.length) notes.push('Docker commands run in Docker; images are pulled again when needed.');
   const total = sum(p.trash) + sum(p.del) + sum(p.cmd) + sum(p.dup) + (p.empty?.bytes ?? 0);
@@ -607,7 +618,7 @@ function ask(title, lines, note, danger) {
 
 async function emptyTrash() {
   if (state.trashProgress) return;
-  if (!(await ask('Empty the Trash?', [['Everything in the Trash', null]], 'This cannot be undone.', true))) return;
+  if (!(await ask(`Empty the ${PLAT.trash}?`, [[`Everything in the ${PLAT.trash}`, null]], 'This cannot be undone.', true))) return;
   state.trashProgress = { measuring: true, files: 0, totalFiles: 0, bytes: 0, totalBytes: 0 };
   showTrashProgress(state.trashProgress);
   let r;
@@ -616,12 +627,12 @@ async function emptyTrash() {
   } catch (e) {
     state.trashProgress = null;
     renderTrashBanner();
-    return toast(`Couldn't empty the Trash: ${e}`, true);
+    return toast(`Couldn't empty the ${PLAT.trash}: ${e}`, true);
   }
   state.disk = await invoke('disk');
   render();
   if (r.failed.length) toast(`Freed ${fmt(r.freedBytes)}. ${r.failed.length} item${r.failed.length > 1 ? 's' : ''} stayed: ${r.failed[0][1]}`, true);
-  else toast(`Trash emptied · ${fmt(r.freedBytes)} freed.`);
+  else toast(`${PLAT.trash} emptied · ${fmt(r.freedBytes)} freed.`);
 }
 
 // ---------- events ----------
@@ -742,10 +753,12 @@ $('#fda-btn').onclick = () => invoke('open_full_disk_access');
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !document.querySelector('dialog[open]')) { state.sel.clear(); state.selLarge.clear(); state.selDups.clear(); render(); }
-  if (e.metaKey && e.key === 'f') { e.preventDefault(); $('#filter').focus(); }
-  if (e.metaKey && e.key === 'r') { e.preventDefault(); if (!state.scanning) startScan(); }
-  if (e.metaKey && e.key === 'w') { e.preventDefault(); window.__TAURI__.window.getCurrentWindow().hide(); }
+  if (modKey(e) && e.key === 'f') { e.preventDefault(); $('#filter').focus(); }
+  if (modKey(e) && e.key === 'r') { e.preventDefault(); if (!state.scanning) startScan(); }
+  if (modKey(e) && e.key === 'w') { e.preventDefault(); window.__TAURI__.window.getCurrentWindow().hide(); }
 });
+
+const modKey = (e) => (IS_MAC() ? e.metaKey : e.ctrlKey);
 
 // The banner reflects the permission right now; a scan made before it was granted is redone in full.
 function renderAccessStatus() {
@@ -757,6 +770,7 @@ function renderAccessStatus() {
 }
 
 async function checkAccess() {
+  if (!IS_MAC()) return; // only macOS hides folders behind a permission
   try {
     const ok = await invoke('full_disk_access');
     const was = !$('#fda-banner').hidden;
@@ -885,14 +899,14 @@ function renderDups() {
     </div>
     ${groups.length ? '' : `<div class="none">${state.filter ? 'Nothing matches the filter.' : 'No duplicates found.'}</div>`}
     ${groups.slice(0, LIMIT).map((g) => {
-      const name = g.files[g.keep].path.split('/').pop();
+      const name = basename(g.files[g.keep].path);
       return `<div class="group">
         <div class="group-head"><span class="group-title">${esc(name)}</span>
           <span class="group-meta">${g.files.length} copies · ${fmt(g.size)} each · ${fmt(g.wasted)} extra</span>
           <button class="link" data-dup-select="${esc(g.id)}">Select extra copies</button></div>
         <div class="list">${g.files.map((f, i) => {
           const checked = state.selDups.has(f.path);
-          const fname = f.path.split('/').pop();
+          const fname = basename(f.path);
           const dir = tilde(f.path.slice(0, f.path.length - fname.length - 1));
           let tag = i === g.keep
             ? '<span class="pill keep" data-tip="Suggested copy to keep: not in Downloads/Desktop, not named “copy”, oldest">Keep</span>'
@@ -936,13 +950,15 @@ const appIcon = (a, cls = 'app-icon') =>
 function renderApps() {
   const el = $('#view-apps');
   if (!state.apps) {
-    el.innerHTML = '<div class="none">Reading your Applications folder…</div>';
+    el.innerHTML = `<div class="none">${IS_MAC() ? 'Reading your Applications folder…' : 'Reading installed apps…'}</div>`;
     loadApps();
     return;
   }
   const items = state.apps.filter((a) => matches(a.name, a.bundleId, a.path));
   const total = state.apps.reduce((a, x) => a + x.bytes, 0);
-  const stale = state.apps.filter((a) => usedLabel(a).stale);
+  // Windows and .deb apps carry no last-used date, so "unused" only counts apps that have one.
+  const tracked = state.apps.filter((a) => a.lastUsed != null || IS_MAC());
+  const stale = tracked.filter((a) => usedLabel(a).stale);
   const staleBytes = stale.reduce((a, x) => a + x.bytes, 0);
   const max = Math.max(1, ...items.map((a) => a.bytes));
   el.innerHTML = `
@@ -950,7 +966,7 @@ function renderApps() {
       <div class="summary">
         <div class="stat-row">
           <div class="stat"><div class="big">${fmt(total)}</div><div class="meta">${state.apps.length} apps</div></div>
-          <div class="stat"><div class="big">${fmt(staleBytes)}</div><div class="meta">in ${stale.length} apps not opened for ${STALE_DAYS}+ days</div></div>
+          ${tracked.length ? `<div class="stat"><div class="big">${fmt(staleBytes)}</div><div class="meta">in ${stale.length} apps not opened for ${STALE_DAYS}+ days</div></div>` : ''}
         </div>
         <div class="actions">
           <button class="btn small" id="apps-refresh">Refresh</button>
@@ -959,23 +975,31 @@ function renderApps() {
       </div>
     </div>
     <div class="list" style="margin-top:14px">${items.map((a) => {
-      const u = usedLabel(a);
+      const u = a.lastUsed == null && !IS_MAC() ? null : usedLabel(a);
       const checked = state.selApps.has(a.path);
-      const meta = [a.version && 'v' + a.version, a.appStore && 'App Store', a.needsAdmin && 'needs your password'].filter(Boolean).join(' · ');
+      const meta = [a.version && 'v' + a.version, a.source || (a.appStore && 'App Store'), IS_MAC() && a.needsAdmin && 'needs your password'].filter(Boolean).join(' · ');
       return `<div class="app-row ${checked ? 'checked' : ''}" data-app="${esc(a.path)}">
         <input type="checkbox" ${checked ? 'checked' : ''} />
         ${appIcon(a)}
         <div><div class="an">${esc(a.name)}</div><div class="am">${esc(meta || a.bundleId)}</div></div>
-        <span class="pill ${u.stale ? 'review' : 'info'}">${esc(u.text)}</span>
+        ${u ? `<span class="pill ${u.stale ? 'review' : 'info'}">${esc(u.text)}</span>` : '<span></span>'}
         <div class="size">${fmt(a.bytes)}<div class="mini"><div style="width:${(a.bytes / max) * 100}%"></div></div></div>
         <button class="btn small ghost un-btn" data-uninstall="${esc(a.path)}">Uninstall…</button>
-        ${revealBtn(a.path)}
+        ${a.location || IS_MAC() ? revealBtn(a.location || a.path) : '<span></span>'}
       </div>`;
     }).join('')}</div>`;
   $('#apps-refresh').onclick = () => { state.apps = null; render(); };
   const sel = $('#apps-select-stale');
   if (sel) sel.onclick = () => { stale.forEach((a) => state.selApps.add(a.path)); render(); };
 }
+
+// What uninstalling does on this OS.
+function uninstallNote(a) {
+  if (IS_MAC() || a.source === 'AppImage') return `Everything goes to the ${PLAT.trash}, so you can still put it back.`;
+  if (PLAT.os === 'windows') return a.appStore ? 'Windows removes the app and its data.' : `The program's own uninstaller opens; follow its steps. Related folders go to the ${PLAT.trash}.`;
+  return `It is removed with ${a.source || 'its package manager'}. Related folders go to the ${PLAT.trash}.`;
+}
+const adminNote = () => ({ macos: 'macOS will ask for your password.', windows: 'Windows may ask for permission.', linux: 'You may be asked for your password.' }[PLAT.os]);
 
 async function uninstallOne(a) {
   const left = await invoke('app_leftovers', { path: a.path }).catch((e) => (toast(String(e), true), null));
@@ -984,15 +1008,16 @@ async function uninstallOne(a) {
   $('#un-icon').hidden = !a.icon;
   $('#un-title').textContent = `Uninstall ${a.name}?`;
   const leftTotal = left.reduce((x, l) => x + l.bytes, 0);
+  const where = a.location || a.path;
   $('#un-sub').textContent = `${fmt(a.bytes)} app${left.length ? ` + ${left.length} related item${left.length > 1 ? 's' : ''} (${fmt(leftTotal)})` : ''}`;
-  $('#un-list').innerHTML = `<label class="un-item"><input type="checkbox" checked disabled /><div><div class="uk">${esc(a.name)}.app</div><div class="up"><bdi>${esc(a.path)}</bdi></div></div><span class="us">${fmt(a.bytes)}</span></label>` +
+  $('#un-list').innerHTML = `<label class="un-item"><input type="checkbox" checked disabled /><div><div class="uk">${esc(a.name)}${IS_MAC() ? '.app' : ''}</div><div class="up"><bdi>${esc(tilde(where))}</bdi></div></div><span class="us">${fmt(a.bytes)}</span></label>` +
     left.map((l, i) => `<label class="un-item"><input type="checkbox" data-left="${i}" ${l.defaultOn ? 'checked' : ''} />
       <div><div class="uk">${esc(l.kind)}${l.defaultOn ? '' : ' <span class="pill review">shared</span>'}</div><div class="up"><bdi>${esc(tilde(l.path))}</bdi></div></div>
       <span class="us">${fmt(l.bytes)}</span></label>`).join('');
-  const notes = ['Everything goes to the Trash, so you can still put it back.'];
+  const notes = [uninstallNote(a)];
   if (left.length) notes.push('Related files hold settings and data; untick anything you want to keep for a reinstall.');
-  if (a.appStore) notes.push('From the App Store: you can reinstall it from your purchases.');
-  if (a.needsAdmin) notes.push('macOS will ask for your password.');
+  if (a.appStore && IS_MAC()) notes.push('From the App Store: you can reinstall it from your purchases.');
+  if (a.needsAdmin) notes.push(adminNote());
   $('#un-note').textContent = notes.join(' ');
   const dlg = $('#uninstall');
   dlg.returnValue = '';
@@ -1013,7 +1038,7 @@ async function uninstallMany(list) {
   const total = lines.reduce((x, l) => x + l[1], 0);
   const admin = list.some((a) => a.needsAdmin);
   if (!(await ask(`Uninstall ${list.length} app${list.length > 1 ? 's' : ''} · ${fmt(total)}?`, lines,
-    `Apps and their related files go to the Trash. Shared vendor folders are kept. Use “Uninstall…” on one app to choose files.${admin ? ' macOS will ask for your password.' : ''}`, false))) return;
+    `${IS_MAC() ? `Apps and their related files go to the ${PLAT.trash}.` : `Each app is uninstalled in turn; related files go to the ${PLAT.trash}.`} Shared vendor folders are kept. Use “Uninstall…” on one app to choose files.${admin ? ' ' + adminNote() : ''}`, false))) return;
   $('#clean-btn').disabled = true;
   const reports = [];
   for (let i = 0; i < list.length; i++) {
@@ -1027,13 +1052,14 @@ async function uninstallMany(list) {
 async function afterUninstall(reports, list) {
   const removed = list.filter((a) => reports.some((r) => r.done.includes(a.path)));
   const failed = reports.flatMap((r) => r.failed);
-  state.trashed += removed.reduce((x, a) => x + a.bytes, 0);
+  // On macOS (and for AppImages) the app itself waits in the Trash; elsewhere it is gone.
+  state.trashed += removed.filter((a) => IS_MAC() || a.source === 'AppImage').reduce((x, a) => x + a.bytes, 0);
   state.selApps.clear();
   state.apps = state.apps.filter((a) => !removed.includes(a));
   state.disk = await invoke('disk');
   render();
   if (failed.length) toast(`${failed[0][1]}${failed.length > 1 ? ` (+${failed.length - 1} more)` : ''}`, true);
-  else toast(`Moved ${removed.map((a) => a.name).join(', ')} to the Trash.`);
+  else toast(IS_MAC() ? `Moved ${removed.map((a) => a.name).join(', ')} to the ${PLAT.trash}.` : `Uninstalled ${removed.map((a) => a.name).join(', ')}.`);
 }
 
 // ---------- growth ----------
@@ -1180,7 +1206,22 @@ let resizeTimer;
 addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(render, 80); });
 
 // ---------- boot ----------
+// Static text that differs per OS.
+function applyPlatform() {
+  document.body.classList.add('platform-' + PLAT.os);
+  CATEGORY.trash = PLAT.trash;
+  $('#empty-trash-btn').textContent = `Empty ${PLAT.trash}`;
+  $('#un-ok').textContent = IS_MAC() ? `Move to ${PLAT.trash}` : 'Uninstall';
+  const login = document.querySelector('input[name=launchAtLogin]');
+  if (login) login.parentElement.lastChild.textContent = IS_MAC() ? ' Open at login (menu bar only)' : ' Open at login (tray only)';
+  if (!IS_MAC()) {
+    document.querySelector('.fda').hidden = true;
+    $('#fda-banner').hidden = true;
+  }
+}
 (async () => {
+  PLAT = await invoke('platform_info').catch(() => PLAT);
+  applyPlatform();
   [state.settings, state.disk, state.scan, state.dups] = await Promise.all([invoke('get_settings'), invoke('disk'), invoke('last_scan'), invoke('last_duplicates')]);
   await loadGrowth();
   render();

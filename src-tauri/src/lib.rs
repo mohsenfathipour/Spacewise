@@ -1,12 +1,16 @@
 pub mod actions;
 pub mod apps;
+pub mod changes;
 pub mod disk;
 pub mod docker;
 pub mod duplicates;
 pub mod extras;
+#[cfg(target_os = "macos")]
 pub mod fsevents;
+pub mod fsmeta;
 pub mod history;
 pub mod model;
+pub mod platform;
 pub mod rules;
 pub mod scanner;
 pub mod settings;
@@ -146,24 +150,19 @@ fn reveal(app: AppHandle, path: String) -> Result<(), String> {
     actions::reveal(&shared(&app).home, &path)
 }
 
-/// macOS hides ~/.Trash from apps without Full Disk Access, so it doubles as a probe.
-fn has_full_disk_access(home: &std::path::Path) -> bool {
-    match std::fs::read_dir(home.join(".Trash")) {
-        Ok(_) => true,
-        Err(e) => e.kind() != std::io::ErrorKind::PermissionDenied && e.raw_os_error() != Some(libc::EPERM),
-    }
-}
-
 #[tauri::command]
 fn full_disk_access(app: AppHandle) -> bool {
-    has_full_disk_access(&shared(&app).home)
+    platform::full_disk_access(&shared(&app).home)
 }
 
 #[tauri::command]
 fn open_full_disk_access() {
-    let _ = std::process::Command::new("/usr/bin/open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
-        .spawn();
+    platform::open_privacy_settings();
+}
+
+#[tauri::command]
+fn platform_info() -> platform::PlatformInfo {
+    platform::info()
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -178,7 +177,7 @@ fn after_action(app: &AppHandle, r: &ActionReport) {
         let mut last = s.last.lock().unwrap();
         if let Some(l) = last.as_mut() {
             l.suggestions.retain(|x| !done.contains(&x.id) && !x.path.as_ref().map_or(false, |p| done.contains(p)));
-            l.large_files.retain(|f| !done.contains(&f.path) && !r.done.iter().any(|d| f.path.starts_with(&format!("{d}/"))));
+            l.large_files.retain(|f| !done.contains(&f.path) && !r.done.iter().any(|d| std::path::Path::new(&f.path).starts_with(d)));
             save_cache(&s, l);
         }
     }
@@ -225,23 +224,23 @@ fn begin_scan(app: &AppHandle, full: bool) -> Result<(), String> {
             });
         }
         let s = shared(&app);
-        let access = has_full_disk_access(&s.home);
+        let access = platform::full_disk_access(&s.home);
         // A scan made without access reused as-is would keep the Trash etc. at 0 bytes.
         let prev = if full { None } else { s.last.lock().unwrap().clone().filter(|p| !(p.no_access && access)) };
         let res = match prev.filter(|p| p.opts_sig == opts.sig() && p.event_id != 0 && rules::now() - p.full_at < 7 * 86_400) {
             None => scanner::scan(&opts, &counters, &cancel),
             Some(p) => {
-                let start_id = fsevents::current_id();
-                match fsevents::changed_since(&opts.root, p.event_id, start_id, Duration::from_secs(30)) {
-                    fsevents::Changes::Dirs(d) => {
-                        let units = fsevents::units(&opts.root, &d);
+                let start_id = changes::current_id();
+                match changes::changed_since(&opts.root, p.event_id, start_id) {
+                    changes::Changes::Dirs(d) => {
+                        let units = changes::units(&opts.root, &d);
                         if units.len() > 5000 {
                             scanner::scan(&opts, &counters, &cancel)
                         } else {
                             scanner::incremental(&opts, &p, &units, start_id, &counters, &cancel)
                         }
                     }
-                    fsevents::Changes::Everything(_) => scanner::scan(&opts, &counters, &cancel),
+                    changes::Changes::Everything(_) => scanner::scan(&opts, &counters, &cancel),
                 }
             }
         };
@@ -250,8 +249,7 @@ fn begin_scan(app: &AppHandle, full: bool) -> Result<(), String> {
             Some(mut r) => {
                 r.no_access = !access;
                 r.suggestions.extend(docker::suggestions());
-                r.suggestions.extend(extras::device_backups(&s.home));
-                r.suggestions.extend(extras::time_machine_snapshots());
+                r.suggestions.extend(extras::suggestions(&s.home));
                 r.suggestions.sort_by(|a, b| b.bytes.cmp(&a.bytes));
                 save_cache(&s, &r);
                 let d = disk::disk_info();
@@ -291,7 +289,7 @@ async fn list_apps(app: AppHandle) -> Result<Vec<apps::AppInfo>, String> {
 #[tauri::command]
 async fn trash_apps(app: AppHandle, paths: Vec<String>) -> Result<ActionReport, String> {
     let home = shared(&app).home.clone();
-    let r = blocking(move || actions::trash_apps(&home, &paths)).await?;
+    let r = blocking(move || apps::remove(&home, &paths)).await?;
     refresh_disk(&app);
     Ok(r)
 }
@@ -299,17 +297,13 @@ async fn trash_apps(app: AppHandle, paths: Vec<String>) -> Result<ActionReport, 
 #[tauri::command]
 async fn app_leftovers(app: AppHandle, path: String) -> Result<Vec<apps::Leftover>, String> {
     let home = shared(&app).home.clone();
-    blocking(move || {
-        let p = apps::check_app(&home, &path)?;
-        Ok(apps::leftovers(&home, &p))
-    })
-    .await?
+    blocking(move || apps::leftovers_for(&home, &path)).await?
 }
 
 #[tauri::command]
 async fn uninstall_app(app: AppHandle, path: String, leftovers: Vec<String>) -> Result<ActionReport, String> {
     let home = shared(&app).home.clone();
-    let r = blocking(move || actions::uninstall(&home, &path, &leftovers)).await?;
+    let r = blocking(move || apps::uninstall(&home, &path, &leftovers)).await?;
     refresh_disk(&app);
     Ok(r)
 }
@@ -475,6 +469,7 @@ async fn trash_duplicates(app: AppHandle, paths: Vec<String>) -> Result<ActionRe
 fn refresh_disk(app: &AppHandle) -> disk::DiskInfo {
     let d = disk::disk_info();
     if let Some(tray) = app.tray_by_id("main") {
+        #[cfg(target_os = "macos")]
         let _ = tray.set_title(Some(disk::format_gb(d.free)));
         let pct = if d.total > 0 { d.used as f64 * 100.0 / d.total as f64 } else { 0.0 };
         let _ = tray.set_tooltip(Some(format!("{} free · {pct:.0}% used", disk::format_gb(d.free))));
@@ -571,8 +566,12 @@ pub fn run() {
             let quit = MenuItem::with_id(app, "quit", "Quit", true, Some("CmdOrCtrl+Q"))?;
             let menu = Menu::with_items(app, &[&open, &scan, &PredefinedMenuItem::separator(app)?, &quit])?;
 
-            TrayIconBuilder::with_id("main")
-                .icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+            // macOS tints a template icon to match the menu bar; elsewhere use the app icon.
+            #[cfg(target_os = "macos")]
+            let tray = TrayIconBuilder::with_id("main").icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?);
+            #[cfg(not(target_os = "macos"))]
+            let tray = TrayIconBuilder::with_id("main").icon(Image::from_bytes(include_bytes!("../icons/32x32.png"))?);
+            tray
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_tray_icon_event(|tray, e| {
@@ -591,6 +590,7 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            changes::start(&shared(app.handle()).home);
             let handle = app.handle().clone();
             std::thread::spawn(move || monitor(handle));
 
@@ -619,6 +619,7 @@ pub fn run() {
             reveal,
             open_full_disk_access,
             full_disk_access,
+            platform_info,
             start_duplicates,
             cancel_duplicates,
             last_duplicates,

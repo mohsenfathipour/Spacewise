@@ -46,6 +46,13 @@ Stack: Tauri 2 (Rust core + minimal web UI), macOS menu bar app + dashboard wind
 
 - Dropbox: one-click online-only. Today it suggests and reveals in Finder, because Dropbox has no public API for this.
 
+## v0.2: Windows and Linux
+
+- [x] Windows: Recycle Bin, `%TEMP%` and developer caches, installed programs and Store apps with their own uninstallers, OneDrive kept out of suggestions
+- [x] Linux: XDG Trash, `~/.cache`, Flatpak, Snap, AppImage and `.deb` apps
+- [x] Fast rescans from a file watcher while the app runs
+- [x] CI builds `.exe`/`.msi` and `.deb`/`.rpm`/`.AppImage` and attaches them to each release
+
 ## Later
 
 - Similar image detection, rules ("always clean X older than 30d"), CLI mode sharing the same Rust core, export report.

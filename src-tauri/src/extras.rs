@@ -1,15 +1,50 @@
-//! Suggestions that need more than a path rule: iPhone/iPad backups and Time Machine local snapshots.
+//! Suggestions that need more than a path rule: iPhone/iPad backups, Time Machine local
+//! snapshots (macOS) and the Recycle Bin (Windows: it lives outside the home folder).
 
 use crate::actions::size_of;
 use crate::model::{ActionKind, Category, Risk, Suggestion};
+#[cfg(target_os = "macos")]
 use crate::util::run;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
-/// Local iPhone/iPad backups made by Finder. Reading them needs Full Disk Access.
+/// Everything this module suggests on the current OS.
+pub fn suggestions(home: &Path) -> Vec<Suggestion> {
+    #[allow(unused_mut)]
+    let mut v = device_backups(home);
+    #[cfg(target_os = "macos")]
+    v.extend(time_machine_snapshots());
+    #[cfg(windows)]
+    v.extend(recycle_bin());
+    v
+}
+
+/// Where Finder (macOS) or iTunes / Apple Devices (Windows) keep local device backups.
+fn backup_dirs(home: &Path) -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        vec![home.join("Library/Application Support/MobileSync/Backup")]
+    } else if cfg!(windows) {
+        vec![
+            home.join("AppData").join("Roaming").join("Apple Computer").join("MobileSync").join("Backup"),
+            home.join("Apple").join("MobileSync").join("Backup"),
+        ]
+    } else {
+        vec![]
+    }
+}
+
+/// Local iPhone/iPad backups. On macOS reading them needs Full Disk Access.
 pub fn device_backups(home: &Path) -> Vec<Suggestion> {
-    let dir = home.join("Library/Application Support/MobileSync/Backup");
-    let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
+    let mut v = Vec::new();
+    for dir in backup_dirs(home) {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        v.extend(backups_in(rd));
+    }
+    v
+}
+
+fn backups_in(rd: std::fs::ReadDir) -> Vec<Suggestion> {
     let mut v = Vec::new();
     for e in rd.flatten() {
         let p = e.path();
@@ -52,8 +87,30 @@ pub fn device_backups(home: &Path) -> Vec<Suggestion> {
     v
 }
 
+#[cfg(windows)]
+fn recycle_bin() -> Vec<Suggestion> {
+    let Ok(items) = trash::os_limited::list() else { return vec![] };
+    let bytes: u64 = items.iter().map(crate::actions::recycled_size).sum();
+    if items.is_empty() || bytes == 0 {
+        return vec![];
+    }
+    vec![Suggestion {
+        id: "recycle-bin".into(),
+        category: Category::Trash,
+        title: "Recycle Bin".into(),
+        detail: format!("{} items you already deleted. Space is only freed once the Recycle Bin is emptied.", items.len()),
+        path: None,
+        bytes,
+        risk: Risk::Review,
+        action: ActionKind::EmptyTrash,
+        permanent_ok: false,
+        modified: None,
+    }]
+}
+
 /// Local snapshots on the startup volume. macOS counts their space as purgeable and does
 /// not report a size, so the suggestion carries 0 bytes and says so.
+#[cfg(target_os = "macos")]
 pub fn time_machine_snapshots() -> Vec<Suggestion> {
     let Ok(out) = run("/usr/bin/tmutil", &["listlocalsnapshots", "/"], Duration::from_secs(20)) else {
         return vec![];
@@ -76,6 +133,7 @@ pub fn time_machine_snapshots() -> Vec<Suggestion> {
     }]
 }
 
+#[cfg(target_os = "macos")]
 pub fn delete_time_machine_snapshots() -> Result<(), String> {
     run(
         "/usr/bin/osascript",

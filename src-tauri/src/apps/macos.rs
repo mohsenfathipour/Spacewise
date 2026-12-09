@@ -1,29 +1,13 @@
-//! Installed apps with size and last-used date, so unused large apps can go.
+//! macOS: app bundles in /Applications and ~/Applications, leftovers in ~/Library.
 
-use crate::actions::size_of;
+use super::{base64, AppInfo, Leftover};
+use crate::actions::friendly;
+use crate::fsmeta::{meta, size_of};
+use crate::model::ActionReport;
 use crate::util::run;
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct AppInfo {
-    pub path: String,
-    pub name: String,
-    pub bundle_id: String,
-    pub version: String,
-    pub bytes: u64,
-    /// Unix seconds from Spotlight's kMDItemLastUsedDate; None = never opened (or not indexed).
-    pub last_used: Option<i64>,
-    /// From the Mac App Store (has a receipt): reinstall from your purchases.
-    pub app_store: bool,
-    /// Owned by root: macOS asks for your password to remove it.
-    pub needs_admin: bool,
-    /// 64px PNG as a data URL, when the bundle has an .icns icon.
-    pub icon: Option<String>,
-}
 
 pub fn app_dirs(home: &Path) -> Vec<PathBuf> {
     vec![PathBuf::from("/Applications"), home.join("Applications")]
@@ -99,23 +83,6 @@ fn parse_md_date(s: &str) -> Option<i64> {
     Some(days * 86_400 + h * 3600 + mi * 60 + se)
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::with_capacity(bytes.len() * 4 / 3 + 4);
-    for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= c.len() {
-                s.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                s.push('=');
-            }
-        }
-    }
-    s
-}
-
-/// Convert the bundle's .icns to a cached 64px PNG and return it as a data URL.
 fn icon(app: &Path, bundle_id: &str, cache: &Path) -> Option<String> {
     let plist: Option<plist::Dictionary> = plist::from_file(app.join("Contents/Info.plist")).ok();
     let res = app.join("Contents/Resources");
@@ -138,7 +105,6 @@ fn icon(app: &Path, bundle_id: &str, cache: &Path) -> Option<String> {
 }
 
 pub fn list(home: &Path, icon_cache: Option<&Path>) -> Vec<AppInfo> {
-    use std::os::unix::fs::MetadataExt;
     let paths = bundles(home);
     let used = last_used(&paths);
     let mut apps: Vec<AppInfo> = paths
@@ -157,9 +123,11 @@ pub fn list(home: &Path, icon_cache: Option<&Path>) -> Vec<AppInfo> {
                 bytes: size_of(p),
                 last_used,
                 app_store: p.join("Contents/_MASReceipt/receipt").exists(),
-                needs_admin: md.uid() == 0,
+                needs_admin: meta(&md).root_owned,
                 icon: icon_cache.and_then(|c| icon(p, &bundle_id, c)),
                 bundle_id,
+                source: String::new(),
+                location: None,
             })
         })
         .collect();
@@ -172,7 +140,9 @@ pub fn list(home: &Path, icon_cache: Option<&Path>) -> Vec<AppInfo> {
                     icon: icon_cache.and_then(|c| icon(p, &bundle_id, c)),
                     path: p.display().to_string(), name, bundle_id, version, bytes: size_of(p),
                     last_used: last_used(std::slice::from_ref(p)).pop().flatten(),
-                    app_store: p.join("Contents/_MASReceipt/receipt").exists(), needs_admin: md.uid() == 0,
+                    app_store: p.join("Contents/_MASReceipt/receipt").exists(), needs_admin: meta(&md).root_owned,
+                    source: String::new(),
+                location: None,
                 });
             }
         }
@@ -215,16 +185,6 @@ mod tests {
 }
 
 // ---------- uninstall: leftover files ----------
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct Leftover {
-    pub path: String,
-    pub kind: String,
-    pub bytes: u64,
-    /// Selected by default. Shared vendor folders are not.
-    pub default_on: bool,
-}
 
 /// Files an app leaves in ~/Library, matched by exact bundle id or exact app name only.
 pub fn leftovers(home: &Path, app: &Path) -> Vec<Leftover> {
@@ -315,3 +275,88 @@ pub fn is_running(app: &Path) -> bool {
     let pat = format!("{}/Contents/MacOS/", app.display());
     run("/usr/bin/pgrep", &["-f", &pat], Duration::from_secs(5)).map_or(false, |o| !o.trim().is_empty())
 }
+
+// ---------- removal ----------
+
+/// Leftovers of the app at `p`, after checking it is a removable app.
+pub fn leftovers_for(home: &Path, p: &str) -> Result<Vec<Leftover>, String> {
+    Ok(leftovers(home, &check_app(home, p)?))
+}
+
+/// Folders "show in Finder" may point into besides the home folder.
+pub fn reveal_roots(home: &Path) -> Vec<PathBuf> {
+    app_dirs(home)
+}
+
+/// Move app bundles to the Trash. Root-owned apps go through Finder, which asks for your password.
+pub fn remove(home: &Path, paths: &[String]) -> ActionReport {
+    let mut r = ActionReport::default();
+    for p in paths {
+        let path = match check_app(home, p) {
+            Ok(x) => x,
+            Err(e) => {
+                r.failed.push((p.clone(), e));
+                continue;
+            }
+        };
+        let root_owned = std::fs::symlink_metadata(&path).map_or(false, |m| meta(&m).root_owned);
+        let ctx = {
+            use trash::macos::{DeleteMethod, TrashContextExtMacos};
+            let mut c = trash::TrashContext::default();
+            c.set_delete_method(if root_owned { DeleteMethod::Finder } else { DeleteMethod::NsFileManager });
+            c
+        };
+        match ctx.delete(&path) {
+            Ok(()) => r.done.push(p.clone()),
+            Err(e) => r.failed.push((p.clone(), friendly(e.to_string()))),
+        }
+    }
+    r
+}
+
+/// Uninstall: the app plus the leftovers the user ticked. Leftovers are re-derived here, so
+/// only files that really belong to this app can be removed.
+pub fn uninstall(home: &Path, app: &str, chosen: &[String]) -> ActionReport {
+    let mut r = ActionReport::default();
+    let path = match check_app(home, app) {
+        Ok(p) => p,
+        Err(e) => {
+            r.failed.push((app.into(), e));
+            return r;
+        }
+    };
+    if is_running(&path) {
+        r.failed.push((app.into(), "the app is running. Quit it first.".into()));
+        return r;
+    }
+    let valid: std::collections::HashSet<String> = leftovers(home, &path).into_iter().map(|l| l.path).collect();
+    let mut ok = Vec::new();
+    for c in chosen {
+        if valid.contains(c) {
+            ok.push(PathBuf::from(c));
+        } else {
+            r.failed.push((c.clone(), "not a leftover of this app".into()));
+        }
+    }
+    let app_r = remove(home, &[app.to_string()]);
+    let app_ok = app_r.failed.is_empty();
+    r.done.extend(app_r.done);
+    r.failed.extend(app_r.failed);
+    if !app_ok {
+        return r; // keep the app's data if the app itself could not be removed
+    }
+    let ctx = {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut c = trash::TrashContext::default();
+        c.set_delete_method(DeleteMethod::NsFileManager);
+        c
+    };
+    for p in ok {
+        match ctx.delete(&p) {
+            Ok(()) => r.done.push(p.display().to_string()),
+            Err(e) => r.failed.push((p.display().to_string(), friendly(e.to_string()))),
+        }
+    }
+    r
+}
+

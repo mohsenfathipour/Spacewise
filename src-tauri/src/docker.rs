@@ -1,16 +1,12 @@
 //! Docker suggestions via the docker CLI. Docker.raw itself is never touched;
-//! Docker Desktop gives freed space back to macOS on its own after a prune.
+//! Docker Desktop gives freed space back to the host on its own after a prune.
 
 use crate::model::{ActionKind, Category, Risk, Suggestion};
 use crate::util::{find_bin, run};
 use std::time::Duration;
 
 pub fn docker_bin() -> Option<String> {
-    find_bin(&[
-        "/usr/local/bin/docker",
-        "/opt/homebrew/bin/docker",
-        "/Applications/Docker.app/Contents/Resources/bin/docker",
-    ])
+    find_bin(crate::platform::docker_candidates())
 }
 
 /// "11.7GB (59%)" / "843.1MB" / "0B" → bytes (Docker uses decimal units).

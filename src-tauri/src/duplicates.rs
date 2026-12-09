@@ -5,20 +5,18 @@
 //! inside them breaks the thing that owns it. Online-only cloud files are skipped too:
 //! reading them would download them.
 
-use crate::rules::{now, PROTECTED_TREES};
+use crate::fsmeta::{is_link, meta};
+use crate::rules::{is_cloud_folder, now, protected, NOT_PROJECTS};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::macos::fs::MetadataExt as MacExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::Instant;
 
-const SF_DATALESS: u32 = 0x4000_0000;
 const EDGE: u64 = 64 * 1024;
 
 const SKIP_DIRS: &[&str] = &[
@@ -116,6 +114,7 @@ struct Walk<'a> {
     cancel: &'a AtomicBool,
     c: &'a DupCounters,
     out: Mutex<Vec<Cand>>,
+    next_id: AtomicU64,
 }
 
 fn skip_dir(home: &Path, p: &Path) -> bool {
@@ -130,11 +129,11 @@ fn skip_dir(home: &Path, p: &Path) -> bool {
     }
     if let Ok(rel) = p.strip_prefix(home) {
         if let Some(first) = rel.components().next().and_then(|c| c.as_os_str().to_str()) {
-            if rel.components().count() == 1 && (first.starts_with('.') || first == "Library" || first == "Applications") {
+            if rel.components().count() == 1 && (first.starts_with('.') || NOT_PROJECTS.contains(&first) || is_cloud_folder(rel)) {
                 return true;
             }
         }
-        if PROTECTED_TREES.iter().any(|t| rel.starts_with(t)) {
+        if protected(rel).is_some_and(|why| why.starts_with("protected location")) {
             return true;
         }
     }
@@ -157,17 +156,23 @@ fn walk(w: &Walk, dir: &Path, mut in_repo: bool) {
     let mut n = 0;
     for e in rd.flatten() {
         let Ok(md) = e.metadata() else { continue };
+        if is_link(&md) {
+            continue;
+        }
         let ft = md.file_type();
+        let m = meta(&md);
         if ft.is_dir() {
             let p = e.path();
-            if md.dev() == w.dev && !skip_dir(w.home, &p) {
+            if m.dev == w.dev && !skip_dir(w.home, &p) {
                 subdirs.push(p);
             }
         } else if ft.is_file() {
             n += 1;
             let size = md.len();
-            if size >= w.min && md.blocks() > 0 && md.st_flags() & SF_DATALESS == 0 {
-                local.push(Cand { size, dev: md.dev(), ino: md.ino(), path: e.path(), mtime: md.mtime(), in_repo });
+            if size >= w.min && m.alloc > 0 && !m.dataless {
+                // Windows has no cheap inode number: give each file its own, so no two count as hard links.
+                let ino = if m.ino == 0 { w.next_id.fetch_add(1, Relaxed) } else { m.ino };
+                local.push(Cand { size, dev: m.dev, ino, path: e.path(), mtime: m.mtime, in_repo });
             }
         }
     }
@@ -224,7 +229,7 @@ pub fn full_hash(path: &Path, cancel: &AtomicBool, progress: &AtomicU64) -> Opti
 
 /// Lower is a better copy to keep: avoid Downloads/Desktop and "copy"/"(1)" names; prefer older, then shorter paths.
 fn keep_score(f: &DupFile) -> (u8, i64, usize) {
-    let p = f.path.to_ascii_lowercase();
+    let p = f.path.to_ascii_lowercase().replace('\\', "/");
     let name = p.rsplit('/').next().unwrap_or("");
     let mut penalty = 0;
     if f.in_repo {
@@ -259,10 +264,10 @@ fn refine<K: Eq + std::hash::Hash + Send>(
 
 pub fn find(home: &Path, min_bytes: u64, include_repos: bool, c: &DupCounters, cancel: &AtomicBool) -> Option<DupResult> {
     let started = Instant::now();
-    let dev = fs::metadata(home).ok()?.dev();
+    let dev = meta(&fs::metadata(home).ok()?).dev;
 
     c.set("Listing files", 0);
-    let w = Walk { home, dev, min: min_bytes, include_repos, cancel, c, out: Mutex::new(Vec::new()) };
+    let w = Walk { home, dev, min: min_bytes, include_repos, cancel, c, out: Mutex::new(Vec::new()), next_id: AtomicU64::new(1) };
     walk(&w, home, false);
     let scanned = c.done.load(Relaxed);
     let all = w.out.into_inner().unwrap();
@@ -375,7 +380,7 @@ mod tests {
         let g = &r.groups[0];
         assert_eq!(g.files.len(), 2);
         assert_eq!(g.wasted, big.len() as u64);
-        let names: Vec<&str> = g.files.iter().map(|f| f.path.rsplit('/').next().unwrap()).collect();
+        let names: Vec<&str> = g.files.iter().map(|f| f.path.rsplit(['/', '\\']).next().unwrap()).collect();
         assert!(names.contains(&"two.bin"));
         assert!(names.contains(&"one.bin") || names.contains(&"hardlink.bin"));
     }

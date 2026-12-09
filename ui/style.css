@@ -84,6 +84,9 @@ body {
   padding: 0 14px 0 84px;
 }
 .app-name { font-weight: 600; color: var(--muted); letter-spacing: .01em; }
+/* Windows and Linux draw their own title bar above the page: no traffic-light gap, no second title */
+body:not(.platform-macos) .titlebar { padding-left: 22px; height: 40px; }
+body:not(.platform-macos) .app-name { visibility: hidden; }
 .icon-btn {
   border: 0; background: none; color: var(--muted); width: 28px; height: 28px;
   border-radius: 7px; display: grid; place-items: center;

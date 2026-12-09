@@ -1,11 +1,17 @@
 //! Everything that changes the disk goes through here, behind `check_path`.
 
+use crate::fsmeta::{is_link, under};
+#[cfg(not(windows))]
+use crate::fsmeta::meta;
 use crate::model::{ActionReport, TrashProgress};
-use crate::rules::{PROTECTED_ROOTS, PROTECTED_TREES};
+use crate::rules::{protected, CONTENTS_ONLY};
 use crate::util::run;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
+
+pub use crate::fsmeta::size_of;
+use std::time::Duration;
+#[cfg(not(windows))]
+use std::time::Instant;
 
 /// Refuse anything outside $HOME, relative/`..` paths, symlinks, protected roots and trees.
 pub fn check_path(home: &Path, p: &str) -> Result<PathBuf, String> {
@@ -14,40 +20,20 @@ pub fn check_path(home: &Path, p: &str) -> Result<PathBuf, String> {
         return Err("not a plain absolute path".into());
     }
     let rel = path.strip_prefix(home).map_err(|_| "outside your home folder".to_string())?;
-    let rel_s = rel.to_string_lossy();
-    if PROTECTED_ROOTS.iter().any(|r| *r == rel_s) {
-        return Err("protected folder".into());
-    }
-    if PROTECTED_TREES.iter().any(|t| rel.starts_with(t)) {
-        return Err("protected location (cloud storage, Docker data or credentials)".into());
+    if let Some(why) = protected(rel) {
+        return Err(why.into());
     }
     let md = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-    if md.file_type().is_symlink() {
-        return Err("is a symlink".into());
+    if is_link(&md) {
+        return Err("is a link".into());
     }
     Ok(path)
 }
 
-/// Allocated size, walked without following symlinks.
-pub fn size_of(p: &Path) -> u64 {
-    let Ok(md) = std::fs::symlink_metadata(p) else { return 0 };
-    let mut n = md.blocks() * 512;
-    if md.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(p) {
-            for e in rd.flatten() {
-                n += size_of(&e.path());
-            }
-        }
-    }
-    n
-}
-
-/// Folders macOS creates and guards with a "deny delete" ACL: removing them fails, but their
-/// contents can go. Suggestions for these empty the folder instead of removing it.
-pub const CONTENTS_ONLY: &[&str] = &["Library/Logs", "Library/Containers/com.apple.mail/Data/Library/Mail Downloads"];
-
+/// Folders the OS guards (macOS "deny delete" ACLs, Windows' Temp): removing them fails or
+/// is wrong, but their contents can go. Suggestions for these empty the folder instead.
 fn contents_only(home: &Path, path: &Path) -> bool {
-    path.strip_prefix(home).map_or(false, |rel| CONTENTS_ONLY.iter().any(|c| rel == Path::new(c)))
+    CONTENTS_ONLY.iter().any(|c| under(home, c) == path)
 }
 
 fn is_permission_error(e: &str) -> bool {
@@ -85,17 +71,20 @@ fn report_contents(r: &mut ActionReport, p: &str, ok: usize, left: usize) {
     }
 }
 
+pub fn trash_context() -> trash::TrashContext {
+    #[allow(unused_mut)]
+    let mut c = trash::TrashContext::default();
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        c.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    c
+}
+
 pub fn trash(home: &Path, paths: &[String]) -> ActionReport {
     let mut r = ActionReport::default();
-    #[cfg(target_os = "macos")]
-    let ctx = {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        let mut c = trash::TrashContext::default();
-        c.set_delete_method(DeleteMethod::NsFileManager);
-        c
-    };
-    #[cfg(not(target_os = "macos"))]
-    let ctx = trash::TrashContext::default();
+    let ctx = trash_context();
     let remove = |p: &Path| ctx.delete(p).map_err(|e| e.to_string());
     for p in paths {
         match check_path(home, p) {
@@ -158,18 +147,23 @@ pub fn delete(home: &Path, paths: &[String]) -> ActionReport {
     r
 }
 
-/// Empties ~/.Trash, reporting progress at most every 100 ms. Measures first so the caller
+/// Empties the Trash, reporting progress at most every 100 ms. Measures first so the caller
 /// can show a real percentage; deleting is what takes the time on a big Trash.
+#[cfg(not(windows))]
 pub fn empty_trash(home: &Path, report: &dyn Fn(&TrashProgress)) -> ActionReport {
     let mut r = ActionReport::default();
-    let trash = home.join(".Trash");
-    let entries: Vec<PathBuf> = match std::fs::read_dir(&trash) {
-        Err(e) => {
-            r.failed.push((trash.display().to_string(), friendly(e.to_string())));
-            return r;
+    let dirs = crate::platform::trash_dirs(home);
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for d in &dirs {
+        match std::fs::read_dir(d) {
+            Ok(rd) => entries.extend(rd.flatten().map(|e| e.path())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                r.failed.push((d.display().to_string(), friendly(e.to_string())));
+                return r;
+            }
         }
-        Ok(rd) => rd.flatten().map(|e| e.path()).collect(),
-    };
+    }
     let mut st = TrashState { p: TrashProgress { measuring: true, ..Default::default() }, last: Instant::now(), report };
     report(&st.p);
     for e in &entries {
@@ -185,19 +179,70 @@ pub fn empty_trash(home: &Path, report: &dyn Fn(&TrashProgress)) -> ActionReport
     // Keep the report short: one line per top-level item that kept something.
     let mut seen = std::collections::HashSet::new();
     r.failed.retain(|(p, _)| {
-        let top = Path::new(p).strip_prefix(&trash).ok().and_then(|x| x.components().next()).map(|c| c.as_os_str().to_owned());
+        let top = dirs.iter().find_map(|d| Path::new(p).strip_prefix(d).ok()).and_then(|x| x.components().next()).map(|c| c.as_os_str().to_owned());
         seen.insert(top)
     });
-    r.done.push(trash.display().to_string());
+    if let Some(d) = dirs.first() {
+        r.done.push(d.display().to_string());
+    }
     r
 }
 
+/// Windows: the Recycle Bin of every drive, through the shell's own list of deleted items.
+#[cfg(windows)]
+pub fn empty_trash(_home: &Path, report: &dyn Fn(&TrashProgress)) -> ActionReport {
+    let mut r = ActionReport::default();
+    let mut p = TrashProgress { measuring: true, ..Default::default() };
+    report(&p);
+    let items = match trash::os_limited::list() {
+        Ok(v) => v,
+        Err(e) => {
+            r.failed.push(("Recycle Bin".into(), e.to_string()));
+            return r;
+        }
+    };
+    let sizes: Vec<u64> = items.iter().map(recycled_size).collect();
+    p.total_files = items.len() as u64;
+    p.total_bytes = sizes.iter().sum();
+    p.measuring = false;
+    report(&p);
+    for (chunk, sz) in items.chunks(25).zip(sizes.chunks(25)) {
+        match trash::os_limited::purge_all(chunk.to_vec()) {
+            Ok(()) => {
+                p.files += chunk.len() as u64;
+                p.bytes += sz.iter().sum::<u64>();
+            }
+            Err(e) => r.failed.push(("Recycle Bin".into(), e.to_string())),
+        }
+        report(&p);
+    }
+    r.freed_bytes = p.bytes;
+    r.failed.dedup();
+    r.done.push("Recycle Bin".into());
+    r
+}
+
+/// Size of one Recycle Bin item. Its id is the path of the recycled copy ($R… file or folder).
+#[cfg(windows)]
+pub fn recycled_size(item: &trash::TrashItem) -> u64 {
+    let n = size_of(Path::new(&item.id));
+    if n > 0 {
+        return n;
+    }
+    match trash::os_limited::metadata(item).map(|m| m.size) {
+        Ok(trash::TrashItemSize::Bytes(b)) => b,
+        _ => 0,
+    }
+}
+
+#[cfg(not(windows))]
 struct TrashState<'a> {
     p: TrashProgress,
     last: Instant,
     report: &'a dyn Fn(&TrashProgress),
 }
 
+#[cfg(not(windows))]
 impl TrashState<'_> {
     fn tick(&mut self) {
         if self.last.elapsed() >= Duration::from_millis(100) {
@@ -207,11 +252,12 @@ impl TrashState<'_> {
     }
 }
 
+#[cfg(not(windows))]
 fn measure(p: &Path, st: &mut TrashState) {
     let Ok(md) = std::fs::symlink_metadata(p) else { return };
     st.p.total_files += 1;
-    st.p.total_bytes += md.blocks() * 512;
-    if md.is_dir() {
+    st.p.total_bytes += meta(&md).alloc;
+    if md.is_dir() && !is_link(&md) {
         if let Ok(rd) = std::fs::read_dir(p) {
             for e in rd.flatten() {
                 measure(&e.path(), st);
@@ -221,23 +267,25 @@ fn measure(p: &Path, st: &mut TrashState) {
     st.tick();
 }
 
+#[cfg(not(windows))]
 fn remove_counted(p: &Path, st: &mut TrashState, failed: &mut Vec<(String, String)>) {
     let Ok(md) = std::fs::symlink_metadata(p) else { return };
-    if md.is_dir() {
+    let dir = md.is_dir() && !is_link(&md);
+    if dir {
         if let Ok(rd) = std::fs::read_dir(p) {
             for e in rd.flatten() {
                 remove_counted(&e.path(), st, failed);
             }
         }
     }
-    let res = if md.is_dir() { std::fs::remove_dir(p) } else { std::fs::remove_file(p) };
+    let res = if dir { std::fs::remove_dir(p) } else { std::fs::remove_file(p) };
     match res {
         Ok(()) => {
             st.p.files += 1;
-            st.p.bytes += md.blocks() * 512;
+            st.p.bytes += meta(&md).alloc;
         }
         // A folder that kept a protected child fails too; only report the child.
-        Err(e) if md.is_dir() && e.raw_os_error() == Some(libc::ENOTEMPTY) => {}
+        Err(e) if dir && e.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
         Err(e) => failed.push((p.display().to_string(), friendly(e.to_string()))),
     }
     st.tick();
@@ -262,85 +310,8 @@ pub fn run_docker(id: &str) -> ActionReport {
     r
 }
 
-/// Move app bundles to the Trash. Root-owned apps go through Finder, which asks for your password.
-pub fn trash_apps(home: &Path, paths: &[String]) -> ActionReport {
-    let mut r = ActionReport::default();
-    for p in paths {
-        let path = match crate::apps::check_app(home, p) {
-            Ok(x) => x,
-            Err(e) => {
-                r.failed.push((p.clone(), e));
-                continue;
-            }
-        };
-        let root_owned = std::fs::symlink_metadata(&path).map_or(false, |m| m.uid() == 0);
-        #[cfg(target_os = "macos")]
-        let ctx = {
-            use trash::macos::{DeleteMethod, TrashContextExtMacos};
-            let mut c = trash::TrashContext::default();
-            c.set_delete_method(if root_owned { DeleteMethod::Finder } else { DeleteMethod::NsFileManager });
-            c
-        };
-        #[cfg(not(target_os = "macos"))]
-        let ctx = trash::TrashContext::default();
-        match ctx.delete(&path) {
-            Ok(()) => r.done.push(p.clone()),
-            Err(e) => r.failed.push((p.clone(), friendly(e.to_string()))),
-        }
-    }
-    r
-}
-
-/// Uninstall: the app plus the leftovers the user ticked. Leftovers are re-derived here, so
-/// only files that really belong to this app can be removed.
-pub fn uninstall(home: &Path, app: &str, chosen: &[String]) -> ActionReport {
-    let mut r = ActionReport::default();
-    let path = match crate::apps::check_app(home, app) {
-        Ok(p) => p,
-        Err(e) => {
-            r.failed.push((app.into(), e));
-            return r;
-        }
-    };
-    if crate::apps::is_running(&path) {
-        r.failed.push((app.into(), "the app is running. Quit it first.".into()));
-        return r;
-    }
-    let valid: std::collections::HashSet<String> = crate::apps::leftovers(home, &path).into_iter().map(|l| l.path).collect();
-    let mut ok = Vec::new();
-    for c in chosen {
-        if valid.contains(c) {
-            ok.push(PathBuf::from(c));
-        } else {
-            r.failed.push((c.clone(), "not a leftover of this app".into()));
-        }
-    }
-    let app_r = trash_apps(home, &[app.to_string()]);
-    let app_ok = app_r.failed.is_empty();
-    r.done.extend(app_r.done);
-    r.failed.extend(app_r.failed);
-    if !app_ok {
-        return r; // keep the app's data if the app itself could not be removed
-    }
-    #[cfg(target_os = "macos")]
-    let ctx = {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        let mut c = trash::TrashContext::default();
-        c.set_delete_method(DeleteMethod::NsFileManager);
-        c
-    };
-    #[cfg(not(target_os = "macos"))]
-    let ctx = trash::TrashContext::default();
-    for p in ok {
-        match ctx.delete(&p) {
-            Ok(()) => r.done.push(p.display().to_string()),
-            Err(e) => r.failed.push((p.display().to_string(), friendly(e.to_string()))),
-        }
-    }
-    r
-}
-
 pub fn run_command(id: &str) -> ActionReport {
+    #[cfg(target_os = "macos")]
     if id == "tm:snapshots" {
         let mut r = ActionReport::default();
         match crate::extras::delete_time_machine_snapshots() {
@@ -354,18 +325,20 @@ pub fn run_command(id: &str) -> ActionReport {
 
 pub fn reveal(home: &Path, p: &str) -> Result<(), String> {
     let path = PathBuf::from(p);
-    let in_apps = crate::apps::app_dirs(home).iter().any(|d| path.starts_with(d));
+    let in_apps = crate::apps::reveal_roots(home).iter().any(|d| path.starts_with(d));
     if !(path.starts_with(home) || in_apps) || !path.exists() {
         return Err("not found".into());
     }
-    std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    crate::platform::reveal(&path)
 }
 
-fn friendly(e: String) -> String {
-    if e.contains("Operation not permitted") || e.contains("os error 1") {
+pub(crate) fn friendly(e: String) -> String {
+    if cfg!(target_os = "macos") && (e.contains("Operation not permitted") || e.contains("os error 1)")) {
         "macOS blocked access. Give Spacewise Full Disk Access in System Settings → Privacy & Security.".into()
-    } else if e.contains("Permission denied") || e.contains("os error 13") {
+    } else if e.contains("Permission denied") || e.contains("os error 13") || e.contains("os error 5)") {
         "permission denied (owned by another user or read-only)".into()
+    } else if e.contains("os error 32)") {
+        "in use by another program. Close it and try again.".into()
     } else if e.contains("permission to access") || e.contains("couldn’t be moved") {
         "macOS protects this item, so it can't be moved to the Trash".into()
     } else {
@@ -377,9 +350,13 @@ fn friendly(e: String) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn clears_what_it_can() {
         use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root ignores the permissions this test relies on
+        }
         let d = std::env::temp_dir().join(format!("spacewise-clear-{}", std::process::id()));
         let locked = d.join("locked");
         std::fs::create_dir_all(locked.join("inner")).unwrap();
@@ -393,11 +370,15 @@ mod tests {
         assert_eq!(ok, 1);
         assert!(left >= 1);
         std::fs::remove_dir_all(&d).unwrap();
-        let home = crate::settings::home();
-        assert!(contents_only(&home, &home.join("Library/Logs")));
-        assert!(!contents_only(&home, &home.join("Library/Logs/JetBrains")));
+        #[cfg(target_os = "macos")]
+        {
+            let home = crate::settings::home();
+            assert!(contents_only(&home, &home.join("Library/Logs")));
+            assert!(!contents_only(&home, &home.join("Library/Logs/JetBrains")));
+        }
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn empties_with_progress() {
         let d = std::env::temp_dir().join(format!("spacewise-trash-{}", std::process::id()));

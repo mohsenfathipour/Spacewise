@@ -6,13 +6,13 @@
 //! - counts each hard-linked inode once;
 //! - keeps only a pruned directory tree (dirs ≥ `keep_dir_bytes`) to bound memory.
 
+use crate::fsmeta;
 use crate::model::{DirNode, FileEntry, ScanProgress, ScanResult, TopProgress};
 use crate::rules::{self, Hit, HitKind, Rules, SuggestOpts};
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -109,7 +109,7 @@ fn list_dir(ctx: &Ctx, path: &Path, quiet: bool) -> Option<(u64, u64, Vec<PathBu
         cur.push_str(&path.to_string_lossy());
     }
     let in_downloads = path == ctx.rules.downloads;
-    let in_dropbox = !quiet && path.starts_with(&ctx.rules.dropbox);
+    let in_dropbox = !quiet && ctx.rules.dropbox.as_ref().map_or(false, |d| path.starts_with(d));
     let mut own_bytes = 0u64;
     let mut own_files = 0u64;
     let mut subdirs = Vec::new();
@@ -121,14 +121,18 @@ fn list_dir(ctx: &Ctx, path: &Path, quiet: bool) -> Option<(u64, u64, Vec<PathBu
             continue;
         };
         let ft = md.file_type();
+        if fsmeta::is_link(&md) {
+            continue;
+        }
+        let m = fsmeta::meta(&md);
         if ft.is_dir() {
-            if md.dev() == ctx.dev {
+            if m.dev == ctx.dev {
                 subdirs.push(e.path());
             }
             continue;
         }
-        let alloc = md.blocks() * 512;
-        if md.nlink() > 1 && ft.is_file() && !ctx.hardlinks.lock().unwrap().insert((md.dev(), md.ino())) {
+        let alloc = m.alloc;
+        if m.nlink > 1 && ft.is_file() && !ctx.hardlinks.lock().unwrap().insert((m.dev, m.ino)) {
             continue; // already counted through another link
         }
         own_bytes += alloc;
@@ -137,14 +141,14 @@ fn list_dir(ctx: &Ctx, path: &Path, quiet: bool) -> Option<(u64, u64, Vec<PathBu
             continue;
         }
         if alloc >= ctx.o.large_file_bytes {
-            ctx.offer_large(alloc, &e.path(), md.mtime());
+            ctx.offer_large(alloc, &e.path(), m.mtime);
         }
-        if in_downloads && rules::is_installer(&e.file_name().to_string_lossy()) && ctx.now - md.mtime() > 14 * 86_400 {
+        if in_downloads && rules::is_installer(&e.file_name().to_string_lossy()) && ctx.now - m.mtime > 14 * 86_400 {
             ctx.hit(e.path(), HitKind::Installer, alloc);
         }
         if in_dropbox
             && alloc >= ctx.o.dropbox_min_bytes
-            && ctx.now - md.mtime() > ctx.o.dropbox_days as i64 * 86_400
+            && ctx.now - m.mtime > ctx.o.dropbox_days as i64 * 86_400
         {
             ctx.hit(e.path(), HitKind::DropboxFile, alloc);
         }
@@ -220,7 +224,7 @@ fn walk(ctx: &Ctx, path: &Path, quiet: bool, top: Option<&AtomicU64>, depth: u32
 }
 
 fn make_ctx<'a>(o: &'a ScanOptions, counters: &'a Counters, cancel: &'a AtomicBool) -> Option<Ctx<'a>> {
-    let dev = fs::metadata(&o.root).ok()?.dev();
+    let dev = fsmeta::meta(&fs::metadata(&o.root).ok()?).dev;
     Some(Ctx {
         o,
         rules: Rules::new(&crate::settings::home()),
@@ -258,7 +262,7 @@ impl ScanOptions {
 
 pub fn scan(o: &ScanOptions, counters: &Counters, cancel: &AtomicBool) -> Option<ScanResult> {
     let started = Instant::now();
-    let event_id = crate::fsevents::current_id();
+    let event_id = crate::changes::current_id();
     let ctx = make_ctx(o, counters, cancel)?;
     let tree = walk(&ctx, &o.root, false, None, 0);
     if cancel.load(Relaxed) {
@@ -304,7 +308,7 @@ impl Plan<'_> {
         p.strip_prefix(self.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default()
     }
     fn touches(&self, rel: &str) -> bool {
-        rel.is_empty() || self.units.iter().any(|u| u == rel || u.starts_with(&format!("{rel}/")))
+        rel.is_empty() || self.units.iter().any(|u| u == rel || u.starts_with(&format!("{rel}{}", std::path::MAIN_SEPARATOR)))
     }
 }
 
@@ -375,7 +379,7 @@ pub fn incremental(
     let (new_large, hits) = collect(ctx);
     let reused = plan.reused.into_inner().unwrap();
     let reused_own: HashSet<String> = plan.reused_own.into_inner().unwrap().into_iter().collect();
-    let under = |p: &str| reused.iter().any(|r| p == r || p.starts_with(&format!("{r}/")));
+    let under = |p: &str| reused.iter().any(|r| p == r || p.starts_with(&format!("{r}{}", std::path::MAIN_SEPARATOR)));
     let parent_of = |p: &str| Path::new(p).parent().map(|x| x.display().to_string()).unwrap_or_default();
 
     let mut large: Vec<FileEntry> = prev
