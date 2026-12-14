@@ -61,7 +61,10 @@ fn disk() -> disk::DiskInfo {
 
 #[tauri::command]
 fn get_settings(app: AppHandle) -> Settings {
-    shared(&app).settings.lock().unwrap().clone()
+    let mut st = shared(&app).settings.lock().unwrap().clone();
+    // Show whether it really starts at login, not just what was last saved.
+    st.launch_at_login = app.autolaunch().is_enabled().unwrap_or(st.launch_at_login);
+    st
 }
 
 #[tauri::command]
@@ -560,6 +563,13 @@ pub fn run() {
                 low_notified: AtomicBool::new(false),
             };
             app.manage(Shared(Arc::new(inner)));
+
+            // An installer or upgrade (e.g. Homebrew) may have removed the login item: put it back.
+            let wanted = shared(app.handle()).settings.lock().unwrap().launch_at_login;
+            let al = app.autolaunch();
+            if wanted && !al.is_enabled().unwrap_or(true) {
+                let _ = al.enable();
+            }
 
             let open = MenuItem::with_id(app, "open", "Open Spacewise", true, None::<&str>)?;
             let scan = MenuItem::with_id(app, "scan", "Scan now", true, None::<&str>)?;
